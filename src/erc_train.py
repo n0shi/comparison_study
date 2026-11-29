@@ -58,11 +58,10 @@ def load_feat(path: Path, ids: np.ndarray, layer: int | None = None) -> np.ndarr
     return x.astype(np.float32)
 
 
-def make_dialogues(df: pd.DataFrame, feats: dict, cls: list[str], setup: str, approach: str,
-                   window: int) -> list:
+def make_dialogues(df: pd.DataFrame, feats: dict, cls: list[str], approach: str, window: int) -> list:
+    """df: utt_id, dialog, turn, speaker, y (class index, -1 = context only), soft (JSON), split, session."""
     import torch
     from torch_geometric.data import HeteroData
-    cidx = {c: i for i, c in enumerate(cls)}
     mods = list(feats)
     out = []
     for dialog, g in df.groupby("dialog", sort=True):
@@ -70,19 +69,19 @@ def make_dialogues(df: pd.DataFrame, feats: dict, cls: list[str], setup: str, ap
         rows = g.index.to_numpy()
         spk_codes = pd.factorize(g.speaker)[0]
         spk = np.minimum(spk_codes, MAX_SPK - 1)
-        y = np.array([cidx.get(v, -1) for v in g[setup]])
+        y = g.y.to_numpy()
         soft = np.array([[json.loads(s).get(c, 0.0) for c in cls] for s in g.soft], dtype=np.float32)
         d = HeteroData()
         for m in mods:
             d[m].x = torch.from_numpy(feats[m][rows])
             d[m].spk = torch.from_numpy(spk).long()
-        d["t" if "t" in mods else mods[0]].y = torch.from_numpy(y).long()
+        d[mods[0]].y = torch.from_numpy(y).long()
         d[mods[0]].row = torch.from_numpy(rows).long()
         d[mods[0]].soft = torch.from_numpy(soft)
-        for et, (ei, at) in eg.build(spk_codes, approach, mods, window, dialog).items():
+        for et, (ei, at) in eg.build(spk_codes, approach, mods, window, str(dialog)).items():
             d[et].edge_index = torch.from_numpy(ei)
             d[et].edge_attr = torch.from_numpy(at)
-        d.dialog, d.session = dialog, int(g.session.iloc[0])
+        d.dialog, d.session, d.split = str(dialog), int(g.session.iloc[0]), str(g.split.iloc[0])
         out.append(d)
     return out
 
@@ -147,21 +146,24 @@ def metrics(p: np.ndarray, y: np.ndarray, soft: np.ndarray) -> dict:
     pred = p.argmax(1)
     ok = soft.sum(1) > 0
     q = soft[ok] / soft[ok].sum(1, keepdims=True)
+    ce = float(-(q * np.log(np.clip(p[ok], 1e-7, 1))).sum(1).mean()) if ok.any() else float("nan")
     return {"wF1": float(f1_score(y, pred, average="weighted")), "acc": float(accuracy_score(y, pred)),
-            "mF1": float(f1_score(y, pred, average="macro")),
-            "CE_soft": float(-(q * np.log(np.clip(p[ok], 1e-7, 1))).sum(1).mean())}
+            "mF1": float(f1_score(y, pred, average="macro")), "CE_soft": ce}
 
 
 def run_fold(train: list, evals: list, in_dims: dict, n_out: int, hp: dict, approach: str, seed: int,
-             device: str, mod0: str, ymod: str) -> tuple[np.ndarray, np.ndarray, int]:
+             device: str, mod0: str, ymod: str, val: list | None = None) -> tuple[np.ndarray, np.ndarray, int]:
+    """val: the dialogues that choose the epoch; None = 10 % of `train` drawn by seed."""
     import torch
     from torch_geometric.loader import DataLoader
     torch.manual_seed(seed)
-    rng = np.random.default_rng(seed)
-    order = rng.permutation(len(train))
-    n_val = max(2, int(round(0.1 * len(train))))
-    val = [train[i] for i in order[:n_val]]
-    fit = [train[i] for i in order[n_val:]]
+    if val is None:
+        order = np.random.default_rng(seed).permutation(len(train))
+        n_val = max(2, int(round(0.1 * len(train))))
+        val = [train[i] for i in order[:n_val]]
+        fit = [train[i] for i in order[n_val:]]
+    else:
+        fit = train
     model = make_model(in_dims, n_out, hp, approach).to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=hp["lr"], weight_decay=hp["weight_decay"])
     gen = torch.Generator().manual_seed(seed)
@@ -239,49 +241,79 @@ def main() -> None:
     ap.add_argument("--target", default="hard", choices=["hard", "soft"])
     ap.add_argument("--tag", default="", help="suffix of the run folder, e.g. _w5")
     ap.add_argument("--out_root", default="runs/erc")
-    ap.add_argument("--test", action="store_true", help="train on sessions 1-4, evaluate session 5 (after the freeze)")
+    ap.add_argument("--test", action="store_true",
+                    help="evaluate the test split (after the freeze): ours = session 5, lit = the files' test ids")
+    ap.add_argument("--features", default="ours", choices=["ours", "lit"],
+                    help="ours = erc_iemocap_features.py; lit = the MMGCN / M3Net pickles (erc_lit_data.py)")
+    ap.add_argument("--dataset", default="iemocap", choices=["iemocap", "meld"], help="lit only; ours is IEMOCAP")
+    ap.add_argument("--lit_dir", default="/mnt/project/perun2601420/erc_data/lit_features/m3net")
+    ap.add_argument("--lit_text", default="r1", choices=["r1", "rmean"], help="RoBERTa layer 1, or the mean of the 4")
+    ap.add_argument("--mods", nargs="+", default=None, choices=["t", "a", "v"],
+                    help="modalities (default: ours t a, lit t a v)")
     a = ap.parse_args()
 
     import torch
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    cls = CLASSES[a.setup]
-    df = pd.read_csv(a.utts, keep_default_na=False)
-    ids = df.utt_id.to_numpy()
-    feats = {}
-    if a.text != "none":
-        feats["t"] = load_feat(Path(a.feat_dir) / f"feat_{a.text}.h5", ids)
-    if a.audio != "none":
-        feats["a"] = load_feat(Path(a.feat_dir) / "feat_wavlm.h5", ids, layer=a.wavlm_layer)
+    if a.features == "lit":
+        import erc_lit_data
+        print(f"lit features: {a.dataset} from {a.lit_dir}")
+        df, all_feats, cls = erc_lit_data.load(a.dataset, a.lit_dir, a.lit_text, a.utts)
+        mods = a.mods or ["t", "a", "v"]
+        feats = {m: all_feats[m] for m in mods}
+        tag_data = f"{a.dataset}_lit"
+    else:
+        require(a.dataset == "iemocap", "our features exist for IEMOCAP only")
+        cls = CLASSES[a.setup]
+        df = pd.read_csv(a.utts, keep_default_na=False)
+        df["y"] = df[a.setup].map({c: i for i, c in enumerate(cls)}).fillna(-1).astype(int)
+        df["split"] = np.where(df.session == 5, "test", "train")
+        ids0 = df.utt_id.to_numpy()
+        mods = a.mods or [m for m, on in (("t", a.text != "none"), ("a", a.audio != "none")) if on]
+        require("v" not in mods, "our track has no visual features")
+        feats = {}
+        if "t" in mods:
+            feats["t"] = load_feat(Path(a.feat_dir) / f"feat_{a.text}.h5", ids0)
+        if "a" in mods:
+            feats["a"] = load_feat(Path(a.feat_dir) / "feat_wavlm.h5", ids0, layer=a.wavlm_layer)
+        tag_data = "iemocap_ours"
     require(len(feats) > 0, "at least one modality")
+    ids = df.utt_id.to_numpy()
     mods = list(feats)
     mod0 = mods[0]
     in_dims = {m: x.shape[1] for m, x in feats.items()}
     hp = {k: getattr(a, k) for k in ["hidden", "layers", "dropout", "feat_dropout", "lr", "weight_decay",
                                        "batch", "epochs", "patience", "target"]}
-    dialogs = make_dialogues(df, feats, cls, a.setup, a.approach, a.window)
+    dialogs = make_dialogues(df, feats, cls, a.approach, a.window)
     n_edges = sum(int(d[et].edge_index.shape[1]) for d in dialogs for et in d.edge_types)
-    print(f"{a.approach} {a.setup}: {len(dialogs)} dialogues, modalities {mods} {in_dims}, "
-          f"{n_edges} edges in all, window {a.window}, device {device}")
+    print(f"{a.approach} {tag_data}: {len(dialogs)} dialogues, {int((df.y >= 0).sum())} targets, classes {cls}, "
+          f"modalities {in_dims}, {n_edges} edges in all, window {a.window}, device {device}")
     print("hp", json.dumps(hp))
 
-    if a.test:
-        folds = [([d for d in dialogs if d.session < 5], [d for d in dialogs if d.session == 5], 5)]
+    # folds: (train dialogues, evaluated dialogues, fold name, epoch-choosing dialogues or None)
+    if a.features == "lit":
+        by = {s: [d for d in dialogs if d.split == s] for s in ("train", "valid", "test")}
+        print("split (dialogues):", {s: len(v) for s, v in by.items()})
+        folds = [(by["train"], by["test" if a.test else "valid"], "test" if a.test else "valid", by["valid"])]
+    elif a.test:
+        folds = [([d for d in dialogs if d.session < 5], [d for d in dialogs if d.session == 5], 5, None)]
     else:
-        folds = [([d for d in dialogs if d.session not in (s, 5)], [d for d in dialogs if d.session == s], s)
+        folds = [([d for d in dialogs if d.session not in (s, 5)], [d for d in dialogs if d.session == s], s, None)
                  for s in (1, 2, 3, 4)]
-    out_dir = Path(a.out_root) / (a.setup + ("_test" if a.test else "")) / f"{a.approach}{a.tag}"
+    setup_name = a.setup if a.features == "ours" else a.dataset
+    out_dir = (Path(a.out_root) / (f"{tag_data}_{setup_name}" + ("_test" if a.test else "")) /
+               f"{a.approach}{a.tag}")
     out_dir.mkdir(parents=True, exist_ok=True)
-    y_all = df[a.setup].map({c: i for i, c in enumerate(cls)})
+    y_all = df.y
     soft_all = np.array([[json.loads(s).get(c, 0.0) for c in cls] for s in df.soft], dtype=np.float32)
 
-    summary = {"approach": a.approach, "setup": a.setup, "args": vars(a), "seeds": {}}
+    summary = {"approach": a.approach, "data": tag_data, "classes": cls, "args": vars(a), "seeds": {}}
     probs = []
     for seed in a.seeds:
         t0 = time.time()
         parts, eps = [], []
-        for train, evals, held in folds:
-            p, rows, ep = run_fold(train, evals, in_dims, len(cls), hp, a.approach, seed * 100 + held,
-                                   device, mod0, mod0)
+        for k, (train, evals, held, val) in enumerate(folds):
+            p, rows, ep = run_fold(train, evals, in_dims, len(cls), hp, a.approach, seed * 100 + k + 1,
+                                   device, mod0, mod0, val=val)
             parts.append(pd.DataFrame(p, columns=[f"p_{c}" for c in cls]).assign(row=rows, fold=held))
             eps.append(ep)
         res = pd.concat(parts).sort_values("row").reset_index(drop=True)

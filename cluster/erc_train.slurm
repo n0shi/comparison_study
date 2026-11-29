@@ -14,6 +14,10 @@
 #     SMOKE=1 sbatch --array=2 --time=0:20:00 cluster/erc_train.slurm   # C1, 1 seed, 3 epochs
 #     WAVLM_LAYER=12 sbatch cluster/erc_train.slurm                     # all seven approaches
 #     WAVLM_LAYER=12 EXTRA="--setup four" sbatch cluster/erc_train.slurm
+# Literature features (MMGCN / M3Net pickles, their train / valid split; text + audio + visual):
+#     SMOKE=1 EXTRA="--features lit --dataset iemocap" sbatch --array=2 --time=0:20:00 cluster/erc_train.slurm
+#     EXTRA="--features lit --dataset iemocap" sbatch cluster/erc_train.slurm
+#     EXTRA="--features lit --dataset meld" sbatch cluster/erc_train.slurm
 APPROACHES=(C0 C5 C1 C2 C3 W2 W2nospk)
 A=${APPROACHES[${SLURM_ARRAY_TASK_ID}]}
 
