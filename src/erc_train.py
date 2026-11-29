@@ -1,0 +1,307 @@
+"""ERC extension: train one approach on IEMOCAP (text + audio), node classification.
+
+One graph per dialogue (erc_graphs.py); every utterance is a node per modality,
+every utterance is context, only those with a label of the setup are targets.
+The network mirrors EXIST's (train.py), with the readout per utterance
+instead of per video:
+
+  input   per modality: feature dropout, Linear, + speaker embedding (speaker's
+          order of appearance in the dialogue), LayerNorm
+  layers  L x [GATv2 per relation (edge attribute: dialogue distance), mean
+          over relations; + each node's own Linear, residual, LayerNorm]: the own
+          path keeps a node alive without edges, so C1 is the same network with
+          every message empty
+  C0      no layers (per-utterance MLP on the projected inputs)
+  C5      no graph: a bidirectional GRU over the dialogue's utterances
+  head    the utterance's modality vectors concatenated, 2-layer MLP
+
+Protocol (setup "cv", the default): sessions 1-4, leave one session out (4
+folds, no speaker in both train and evaluation). Within a fold, 10 % of the
+training dialogues (by seed) choose the epoch (early stopping on weighted F1).
+Session 5 is the test set and is read only with --test (after the freeze:
+train on sessions 1-4, evaluate session 5).
+
+Output: runs/erc/<setup>/<approach><tag>/seed<s>.csv (utt_id, session, y,
+p_<class>...) and summary.json (metrics per seed and of the seed ensemble).
+
+Usage:
+    python src/erc_train.py --approach W2 --seeds 0 1 2 3 4
+    python src/erc_train.py --approach C1 --seeds 0 --epochs 3       # smoke
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import time
+from pathlib import Path
+
+import h5py
+import numpy as np
+import pandas as pd
+from sklearn.metrics import accuracy_score, f1_score
+
+import erc_graphs as eg
+from common import require, setup_stdout
+
+CLASSES = {"six": ["neu", "hap", "sad", "ang", "exc", "fru"], "four": ["neu", "hap", "sad", "ang"]}
+MAX_SPK = 8
+HEADS = 4
+LF = chr(10)
+
+
+# ------------------------------------------------------------------ data
+def load_feat(path: Path, ids: np.ndarray, layer: int | None = None) -> np.ndarray:
+    with h5py.File(path, "r") as h:
+        fid = np.array([s.decode() for s in h["utt_id"][:]])
+        x = h["x"][:, layer] if layer is not None else h["x"][:]
+    require((fid == ids).all(), f"{path.name} rows follow the utterance table", found=int((fid != ids).sum()))
+    return x.astype(np.float32)
+
+
+def make_dialogues(df: pd.DataFrame, feats: dict, cls: list[str], setup: str, approach: str,
+                   window: int) -> list:
+    import torch
+    from torch_geometric.data import HeteroData
+    cidx = {c: i for i, c in enumerate(cls)}
+    mods = list(feats)
+    out = []
+    for dialog, g in df.groupby("dialog", sort=True):
+        g = g.sort_values("turn")
+        rows = g.index.to_numpy()
+        spk_codes = pd.factorize(g.speaker)[0]
+        spk = np.minimum(spk_codes, MAX_SPK - 1)
+        y = np.array([cidx.get(v, -1) for v in g[setup]])
+        soft = np.array([[json.loads(s).get(c, 0.0) for c in cls] for s in g.soft], dtype=np.float32)
+        d = HeteroData()
+        for m in mods:
+            d[m].x = torch.from_numpy(feats[m][rows])
+            d[m].spk = torch.from_numpy(spk).long()
+        d["t" if "t" in mods else mods[0]].y = torch.from_numpy(y).long()
+        d[mods[0]].row = torch.from_numpy(rows).long()
+        d[mods[0]].soft = torch.from_numpy(soft)
+        for et, (ei, at) in eg.build(spk_codes, approach, mods, window, dialog).items():
+            d[et].edge_index = torch.from_numpy(ei)
+            d[et].edge_attr = torch.from_numpy(at)
+        d.dialog, d.session = dialog, int(g.session.iloc[0])
+        out.append(d)
+    return out
+
+
+# ------------------------------------------------------------------ model
+def make_model(in_dims: dict, n_out: int, hp: dict, approach: str):
+    import torch
+    import torch.nn as nn
+    from torch_geometric.nn import GATv2Conv, HeteroConv
+
+    mods = list(in_dims)
+    ets = eg.edge_types(approach, mods)
+    d = hp["hidden"]
+    n_layers = 0 if approach in ("C0", "C5") else hp["layers"]
+
+    class Net(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.feat_drop = nn.Dropout(hp["feat_dropout"])
+            self.inp = nn.ModuleDict({m: nn.Linear(n, d) for m, n in in_dims.items()})
+            self.spk = nn.Embedding(MAX_SPK, d)
+            self.norm_in = nn.ModuleDict({m: nn.LayerNorm(d) for m in mods})
+            self.convs = nn.ModuleList([
+                HeteroConv({et: GATv2Conv(d, d // HEADS, heads=HEADS, edge_dim=1, add_self_loops=False,
+                                          dropout=hp["dropout"]) for et in ets}, aggr="mean") if ets else None
+                for _ in range(n_layers)])
+            self.own = nn.ModuleList([nn.ModuleDict({m: nn.Linear(d, d) for m in mods}) for _ in range(n_layers)])
+            self.norms = nn.ModuleList([nn.ModuleDict({m: nn.LayerNorm(d) for m in mods}) for _ in range(n_layers)])
+            self.drop = nn.Dropout(hp["dropout"])
+            width = d * len(mods)
+            if approach == "C5":
+                self.gru = nn.GRU(width, width // 2, num_layers=hp["layers"], batch_first=True,
+                                  bidirectional=True, dropout=hp["dropout"] if hp["layers"] > 1 else 0.0)
+                self.gru_norm = nn.LayerNorm(width)
+            self.head = nn.Sequential(nn.Linear(width, d), nn.GELU(), nn.Dropout(hp["dropout"]),
+                                      nn.Linear(d, n_out))
+
+        def forward(self, b):
+            h = {m: self.norm_in[m](self.inp[m](self.feat_drop(b[m].x)) + self.spk(b[m].spk)) for m in mods}
+            ei_d = {et: b[et].edge_index for et in ets}
+            ea_d = {et: b[et].edge_attr for et in ets}
+            for conv, own, norm in zip(self.convs, self.own, self.norms):
+                msg = conv(h, ei_d, edge_attr_dict=ea_d) if conv is not None else {}
+                h = {m: norm[m](h[m] + self.drop(nn.functional.gelu(own[m](h[m]) + msg.get(m, 0)))) for m in mods}
+            z = torch.cat([h[m] for m in mods], 1)
+            if approach == "C5":                     # nodes are in dialogue order within each graph
+                sizes = torch.bincount(b[mods[0]].batch).tolist()
+                seqs = nn.utils.rnn.pad_sequence(list(torch.split(z, sizes)), batch_first=True)
+                packed = nn.utils.rnn.pack_padded_sequence(seqs, torch.tensor(sizes), batch_first=True,
+                                                           enforce_sorted=False)   # the backward pass skips padding
+                o, _ = self.gru(packed)
+                o, _ = nn.utils.rnn.pad_packed_sequence(o, batch_first=True)
+                o = torch.cat([o[i, :n] for i, n in enumerate(sizes)])
+                z = self.gru_norm(z + self.drop(o))
+            return self.head(z)
+
+    return Net()
+
+
+# ------------------------------------------------------------------ training
+def metrics(p: np.ndarray, y: np.ndarray, soft: np.ndarray) -> dict:
+    pred = p.argmax(1)
+    ok = soft.sum(1) > 0
+    q = soft[ok] / soft[ok].sum(1, keepdims=True)
+    return {"wF1": float(f1_score(y, pred, average="weighted")), "acc": float(accuracy_score(y, pred)),
+            "mF1": float(f1_score(y, pred, average="macro")),
+            "CE_soft": float(-(q * np.log(np.clip(p[ok], 1e-7, 1))).sum(1).mean())}
+
+
+def run_fold(train: list, evals: list, in_dims: dict, n_out: int, hp: dict, approach: str, seed: int,
+             device: str, mod0: str, ymod: str) -> tuple[np.ndarray, np.ndarray, int]:
+    import torch
+    from torch_geometric.loader import DataLoader
+    torch.manual_seed(seed)
+    rng = np.random.default_rng(seed)
+    order = rng.permutation(len(train))
+    n_val = max(2, int(round(0.1 * len(train))))
+    val = [train[i] for i in order[:n_val]]
+    fit = [train[i] for i in order[n_val:]]
+    model = make_model(in_dims, n_out, hp, approach).to(device)
+    opt = torch.optim.AdamW(model.parameters(), lr=hp["lr"], weight_decay=hp["weight_decay"])
+    gen = torch.Generator().manual_seed(seed)
+    loader = DataLoader(fit, batch_size=hp["batch"], shuffle=True, generator=gen)
+
+    def predict(data):
+        model.eval()
+        ps, ys, rows = [], [], []
+        with torch.no_grad():
+            for b in DataLoader(data, batch_size=32):
+                b = b.to(device)
+                p = torch.softmax(model(b), -1)
+                y = b[ymod].y
+                m = y >= 0
+                ps.append(p[m].cpu().numpy())
+                ys.append(y[m].cpu().numpy())
+                rows.append(b[mod0].row[m].cpu().numpy())
+        return np.concatenate(ps), np.concatenate(ys), np.concatenate(rows)
+
+    best, best_state, best_ep, wait = -1.0, None, 0, 0
+    for ep in range(1, hp["epochs"] + 1):
+        model.train()
+        for b in loader:
+            b = b.to(device)
+            y = b[ymod].y
+            m = y >= 0
+            if not m.any():
+                continue
+            logits = model(b)[m]
+            if hp["target"] == "soft":
+                q = b[mod0].soft[m]
+                keep = q.sum(1) > 0
+                q = q[keep] / q[keep].sum(1, keepdim=True)
+                loss = -(q * torch.log_softmax(logits[keep], -1)).sum(1).mean()
+            else:
+                loss = torch.nn.functional.cross_entropy(logits, y[m])
+            opt.zero_grad()
+            loss.backward()
+            opt.step()
+        p, y, _ = predict(val)
+        s = f1_score(y, p.argmax(1), average="weighted")
+        if s > best:
+            best, best_ep, wait = s, ep, 0
+            best_state = {k: v.detach().clone() for k, v in model.state_dict().items()}
+        else:
+            wait += 1
+            if wait >= hp["patience"]:
+                break
+    model.load_state_dict(best_state)
+    p, _, rows = predict(evals)
+    return p, rows, best_ep
+
+
+def main() -> None:
+    setup_stdout()
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--approach", required=True, choices=eg.APPROACHES)
+    ap.add_argument("--setup", default="six", choices=list(CLASSES))
+    ap.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2, 3, 4])
+    ap.add_argument("--utts", default="outputs/erc/iemocap_utterances.csv")
+    ap.add_argument("--feat_dir", default="outputs/erc")
+    ap.add_argument("--text", default="e5", choices=["e5", "roberta", "none"])
+    ap.add_argument("--audio", default="wavlm", choices=["wavlm", "none"])
+    ap.add_argument("--wavlm_layer", type=int, default=12, help="take it from the probe's best layer")
+    ap.add_argument("--window", type=int, default=10, help="W2 context window (turns each side)")
+    ap.add_argument("--hidden", type=int, default=256)
+    ap.add_argument("--layers", type=int, default=2)
+    ap.add_argument("--dropout", type=float, default=0.3)
+    ap.add_argument("--feat_dropout", type=float, default=0.2)
+    ap.add_argument("--lr", type=float, default=1e-3)
+    ap.add_argument("--weight_decay", type=float, default=0.01)
+    ap.add_argument("--batch", type=int, default=8, help="dialogues per batch")
+    ap.add_argument("--epochs", type=int, default=60)
+    ap.add_argument("--patience", type=int, default=10)
+    ap.add_argument("--target", default="hard", choices=["hard", "soft"])
+    ap.add_argument("--tag", default="", help="suffix of the run folder, e.g. _w5")
+    ap.add_argument("--out_root", default="runs/erc")
+    ap.add_argument("--test", action="store_true", help="train on sessions 1-4, evaluate session 5 (after the freeze)")
+    a = ap.parse_args()
+
+    import torch
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    cls = CLASSES[a.setup]
+    df = pd.read_csv(a.utts, keep_default_na=False)
+    ids = df.utt_id.to_numpy()
+    feats = {}
+    if a.text != "none":
+        feats["t"] = load_feat(Path(a.feat_dir) / f"feat_{a.text}.h5", ids)
+    if a.audio != "none":
+        feats["a"] = load_feat(Path(a.feat_dir) / "feat_wavlm.h5", ids, layer=a.wavlm_layer)
+    require(len(feats) > 0, "at least one modality")
+    mods = list(feats)
+    mod0 = mods[0]
+    in_dims = {m: x.shape[1] for m, x in feats.items()}
+    hp = {k: getattr(a, k) for k in ["hidden", "layers", "dropout", "feat_dropout", "lr", "weight_decay",
+                                       "batch", "epochs", "patience", "target"]}
+    dialogs = make_dialogues(df, feats, cls, a.setup, a.approach, a.window)
+    n_edges = sum(int(d[et].edge_index.shape[1]) for d in dialogs for et in d.edge_types)
+    print(f"{a.approach} {a.setup}: {len(dialogs)} dialogues, modalities {mods} {in_dims}, "
+          f"{n_edges} edges in all, window {a.window}, device {device}")
+    print("hp", json.dumps(hp))
+
+    if a.test:
+        folds = [([d for d in dialogs if d.session < 5], [d for d in dialogs if d.session == 5], 5)]
+    else:
+        folds = [([d for d in dialogs if d.session not in (s, 5)], [d for d in dialogs if d.session == s], s)
+                 for s in (1, 2, 3, 4)]
+    out_dir = Path(a.out_root) / (a.setup + ("_test" if a.test else "")) / f"{a.approach}{a.tag}"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    y_all = df[a.setup].map({c: i for i, c in enumerate(cls)})
+    soft_all = np.array([[json.loads(s).get(c, 0.0) for c in cls] for s in df.soft], dtype=np.float32)
+
+    summary = {"approach": a.approach, "setup": a.setup, "args": vars(a), "seeds": {}}
+    probs = []
+    for seed in a.seeds:
+        t0 = time.time()
+        parts, eps = [], []
+        for train, evals, held in folds:
+            p, rows, ep = run_fold(train, evals, in_dims, len(cls), hp, a.approach, seed * 100 + held,
+                                   device, mod0, mod0)
+            parts.append(pd.DataFrame(p, columns=[f"p_{c}" for c in cls]).assign(row=rows, fold=held))
+            eps.append(ep)
+        res = pd.concat(parts).sort_values("row").reset_index(drop=True)
+        res.insert(0, "utt_id", ids[res.row])
+        res.insert(1, "session", df.session.to_numpy()[res.row])
+        res.insert(2, "y", y_all.to_numpy()[res.row].astype(int))
+        pm = res[[f"p_{c}" for c in cls]].to_numpy()
+        m = metrics(pm, res.y.to_numpy(), soft_all[res.row])
+        summary["seeds"][seed] = {**m, "epochs": eps}
+        res.drop(columns="row").to_csv(out_dir / f"seed{seed}.csv", index=False, float_format="%.5f",
+                                       lineterminator=LF)
+        probs.append(pm)
+        print(f"seed {seed}: " + " ".join(f"{k} {v:.4f}" for k, v in m.items()) +
+              f"  epochs {eps}  ({time.time() - t0:.0f} s)", flush=True)
+    ens = metrics(np.mean(probs, 0), res.y.to_numpy(), soft_all[res.row])
+    summary["ensemble"] = ens
+    print("ensemble of seeds: " + " ".join(f"{k} {v:.4f}" for k, v in ens.items()))
+    (out_dir / "summary.json").write_text(json.dumps(summary, indent=1) + LF, encoding="utf-8")
+    print(f"-> {out_dir}")
+
+
+if __name__ == "__main__":
+    main()
