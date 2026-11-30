@@ -15,6 +15,14 @@ instead of per video:
   C5      no graph: a bidirectional GRU over the dialogue's utterances
   head    the utterance's modality vectors concatenated, 2-layer MLP
 
+Stage-2 options (aimed at emotion shifts, where v1's graphs gain nothing):
+  --msg gat+diff   each relation adds an EdgeConv-style message, an MLP of
+                   [x_i, x_j - x_i] averaged over the neighbours: a nonlinear
+                   "what differs from me" signal next to GATv2's weighted mean
+  --shift_aux L    auxiliary head on the utterance vector: does the label differ
+                   from the same speaker's previous labelled utterance (binary,
+                   loss weight L); speakers' first utterances are not targets
+
 Protocol (setup "cv", the default): sessions 1-4, leave one session out (4
 folds, no speaker in both train and evaluation). Within a fold, 10 % of the
 training dialogues (by seed) choose the epoch (early stopping on weighted F1).
@@ -78,6 +86,13 @@ def make_dialogues(df: pd.DataFrame, feats: dict, cls: list[str], approach: str,
         d[mods[0]].y = torch.from_numpy(y).long()
         d[mods[0]].row = torch.from_numpy(rows).long()
         d[mods[0]].soft = torch.from_numpy(soft)
+        shift, prev = np.full(len(y), -1), {}
+        for k in range(len(y)):                       # vs the speaker's previous labelled utterance
+            if y[k] >= 0:
+                if spk_codes[k] in prev:
+                    shift[k] = int(y[k] != prev[spk_codes[k]])
+                prev[spk_codes[k]] = y[k]
+        d[mods[0]].shift = torch.from_numpy(shift).long()
         for et, (ei, at) in eg.build(spk_codes, approach, mods, window, str(dialog)).items():
             d[et].edge_index = torch.from_numpy(ei)
             d[et].edge_attr = torch.from_numpy(at)
@@ -90,12 +105,34 @@ def make_dialogues(df: pd.DataFrame, feats: dict, cls: list[str], approach: str,
 def make_model(in_dims: dict, n_out: int, hp: dict, approach: str):
     import torch
     import torch.nn as nn
-    from torch_geometric.nn import GATv2Conv, HeteroConv
+    from torch_geometric.nn import GATv2Conv, HeteroConv, MessagePassing
 
     mods = list(in_dims)
     ets = eg.edge_types(approach, mods)
     d = hp["hidden"]
     n_layers = 0 if approach in ("C0", "C5") else hp["layers"]
+
+    class EdgeDiff(MessagePassing):
+        """mean over neighbours j of MLP([x_i, x_j - x_i])"""
+        def __init__(self):
+            super().__init__(aggr="mean")
+            self.mlp = nn.Sequential(nn.Linear(2 * d, d), nn.GELU(), nn.Dropout(hp["dropout"]), nn.Linear(d, d))
+
+        def forward(self, x, edge_index):
+            return self.propagate(edge_index, x=x if isinstance(x, tuple) else (x, x))
+
+        def message(self, x_i, x_j):
+            return self.mlp(torch.cat([x_i, x_j - x_i], -1))
+
+    class RelConv(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.gat = GATv2Conv(d, d // HEADS, heads=HEADS, edge_dim=1, add_self_loops=False, dropout=hp["dropout"])
+            self.diff = EdgeDiff() if hp["msg"] == "gat+diff" else None
+
+        def forward(self, x, edge_index, edge_attr=None):
+            out = self.gat(x, edge_index, edge_attr=edge_attr)
+            return out + self.diff(x, edge_index) if self.diff is not None else out
 
     class Net(nn.Module):
         def __init__(self):
@@ -105,8 +142,7 @@ def make_model(in_dims: dict, n_out: int, hp: dict, approach: str):
             self.spk = nn.Embedding(MAX_SPK, d)
             self.norm_in = nn.ModuleDict({m: nn.LayerNorm(d) for m in mods})
             self.convs = nn.ModuleList([
-                HeteroConv({et: GATv2Conv(d, d // HEADS, heads=HEADS, edge_dim=1, add_self_loops=False,
-                                          dropout=hp["dropout"]) for et in ets}, aggr="mean") if ets else None
+                HeteroConv({et: RelConv() for et in ets}, aggr="mean") if ets else None
                 for _ in range(n_layers)])
             self.own = nn.ModuleList([nn.ModuleDict({m: nn.Linear(d, d) for m in mods}) for _ in range(n_layers)])
             self.norms = nn.ModuleList([nn.ModuleDict({m: nn.LayerNorm(d) for m in mods}) for _ in range(n_layers)])
@@ -118,6 +154,8 @@ def make_model(in_dims: dict, n_out: int, hp: dict, approach: str):
                 self.gru_norm = nn.LayerNorm(width)
             self.head = nn.Sequential(nn.Linear(width, d), nn.GELU(), nn.Dropout(hp["dropout"]),
                                       nn.Linear(d, n_out))
+            self.shift_head = nn.Linear(width, 1) if hp["shift_aux"] > 0 else None
+            self.z = None
 
         def forward(self, b):
             h = {m: self.norm_in[m](self.inp[m](self.feat_drop(b[m].x)) + self.spk(b[m].spk)) for m in mods}
@@ -136,6 +174,7 @@ def make_model(in_dims: dict, n_out: int, hp: dict, approach: str):
                 o, _ = nn.utils.rnn.pad_packed_sequence(o, batch_first=True)
                 o = torch.cat([o[i, :n] for i, n in enumerate(sizes)])
                 z = self.gru_norm(z + self.drop(o))
+            self.z = z
             return self.head(z)
 
     return Net()
@@ -192,7 +231,8 @@ def run_fold(train: list, evals: list, in_dims: dict, n_out: int, hp: dict, appr
             m = y >= 0
             if not m.any():
                 continue
-            logits = model(b)[m]
+            logits_all = model(b)
+            logits = logits_all[m]
             if hp["target"] == "soft":
                 q = b[mod0].soft[m]
                 keep = q.sum(1) > 0
@@ -200,6 +240,12 @@ def run_fold(train: list, evals: list, in_dims: dict, n_out: int, hp: dict, appr
                 loss = -(q * torch.log_softmax(logits[keep], -1)).sum(1).mean()
             else:
                 loss = torch.nn.functional.cross_entropy(logits, y[m])
+            if hp["shift_aux"] > 0:
+                sh = b[mod0].shift
+                ok = sh >= 0
+                if ok.any():
+                    loss = loss + hp["shift_aux"] * torch.nn.functional.binary_cross_entropy_with_logits(
+                        model.shift_head(model.z[ok]).squeeze(-1), sh[ok].float())
             opt.zero_grad()
             loss.backward()
             opt.step()
@@ -239,6 +285,8 @@ def main() -> None:
     ap.add_argument("--epochs", type=int, default=60)
     ap.add_argument("--patience", type=int, default=10)
     ap.add_argument("--target", default="hard", choices=["hard", "soft"])
+    ap.add_argument("--msg", default="gat", choices=["gat", "gat+diff"], help="graph message (stage 2)")
+    ap.add_argument("--shift_aux", type=float, default=0.0, help="weight of the emotion-shift auxiliary loss")
     ap.add_argument("--tag", default="", help="suffix of the run folder, e.g. _w5")
     ap.add_argument("--out_root", default="runs/erc")
     ap.add_argument("--test", action="store_true",
@@ -282,7 +330,7 @@ def main() -> None:
     mod0 = mods[0]
     in_dims = {m: x.shape[1] for m, x in feats.items()}
     hp = {k: getattr(a, k) for k in ["hidden", "layers", "dropout", "feat_dropout", "lr", "weight_decay",
-                                       "batch", "epochs", "patience", "target"]}
+                                       "batch", "epochs", "patience", "target", "msg", "shift_aux"]}
     dialogs = make_dialogues(df, feats, cls, a.approach, a.window)
     n_edges = sum(int(d[et].edge_index.shape[1]) for d in dialogs for et in d.edge_types)
     print(f"{a.approach} {tag_data}: {len(dialogs)} dialogues, {int((df.y >= 0).sum())} targets, classes {cls}, "
