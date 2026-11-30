@@ -93,11 +93,38 @@ published numbers are as reported in the GraphSmile paper; they were read
 through a summary and still need checking against the papers. Some of these
 papers choose the epoch on test.
 
+## Where context helps: test subsets
+
+These tables come from `src/erc_analysis.py`, a descriptive analysis of the
+frozen test predictions. A shift means the label differs from the same
+speaker's previous utterance. Values are weighted F1 differences (dialogue
+bootstrap); IEMOCAP is above MELD in each row.
+
+| subset (share of IEMOCAP / MELD) | W2 − C1_rep | C5 − C1_rep | W2 − C2 | W2 − C5 |
+|---|---|---|---|---|
+| no shift (71 % / 33 %) | +0.076 * / +0.012 | +0.087 * / +0.009 | +0.035 * / +0.008 | −0.011 / +0.003 |
+| shift (25 % / 38 %) | +0.002 / −0.001 | +0.026 / +0.016 * | −0.015 / +0.010 | −0.024 / −0.017 * |
+| IEMOCAP improvised (16 dialogues) | +0.076 * | +0.089 * | +0.029 * | −0.013 |
+| IEMOCAP scripted (15 dialogues) | +0.024 | +0.031 * | +0.011 | −0.007 |
+
+7. **Context helps where the speaker's emotion persists, and only there.** On
+   IEMOCAP's emotion shifts (a quarter of the test), no approach beats the model
+   without context. On utterances without a shift, the edge structure also beats
+   random edges (+0.035). The models learn that emotion persists; they do not
+   learn to detect when it changes. Accuracy on shifts is about 0.53–0.56,
+   against 0.64–0.73 without a shift.
+8. **Improvised dialogues carry most of the IEMOCAP gain** (+8 to +9 points).
+   On scripted dialogues it is about +3 points.
+9. **On MELD's shifts the BiGRU helps a little and the graph does not**
+   (W2 − C5 −0.017 *). On MELD, W2nospk is above W2 in most subsets (+0.010 to
+   +0.015 *), so speaker-typed relations hurt there.
+10. **This analysis runs about 150 comparisons per dataset.** Single stars near 0
+    are expected by chance: the noise-floor row C1 − C1_rep itself has one
+    (MELD, no shift with the previous utterance, −0.008 *). Only the patterns
+    above, which repeat across subsets, are read.
+
 ## Next
 
-- Subsets (`src/erc_analysis.py`): emotion shift, impro / script, and the first
-  turns of a dialogue. These are descriptive analyses of the frozen test
-  predictions.
 - Our own IEMOCAP features (e5, WavLM) with leave-one-session-out. This
   protocol has more dialogues for each estimate.
 - M3Net / GraphSmile's own code with the C0 and C2 controls, to see whether the
