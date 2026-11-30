@@ -123,6 +123,36 @@ bootstrap); IEMOCAP is above MELD in each row.
     (MELD, no shift with the previous utterance, −0.008 *). Only the patterns
     above, which repeat across subsets, are read.
 
+## Stage 1 (variants on valid): how it will be read
+
+Written on 2026-11-30, before any stage-1 result. The runs are
+`cluster/erc_stage1.slurm`, read with `src/erc_report.py`.
+
+| Question | Comparison | Reading |
+|---|---|---|
+| Do audio and visual add anything for a single utterance? | C1 (t a v) − C1_mt; C1_mta − C1_mt | ≈ 0 means the information is in the text |
+| Does the graph use the other modalities? | (W2 − C1) under t a v, against (W2_mt − C1_mt) | larger with more modalities means the cross-modal edges carry information |
+| How much context is needed? | W2_w1, _w2, _w5, W2 (10), _w20, C3 (all), each − C1, and against C2 | peak at a small window: local context; flat and ≈ C2: any edge in the dialogue does it |
+| Soft labels | X_soft − X for C1, C5, C3 and W2, in CE_soft and in wF1 | equal for every X: a training effect; larger for the graphs: an interaction with the graph |
+| Do the graph and the sequence complement each other? | C5+W2 − C5+C2 and C5+W2 − C5+C0 | the graph adds only if C5+W2 beats C5+C2 |
+
+Reading rules (as in v1):
+
+- A difference counts only if its interval excludes 0 and it is larger than
+  the C1 − C1_rep floor.
+- IEMOCAP valid has 12 dialogues, so a difference there below about 0.02 is
+  read as noise. MELD valid (114 dialogues) carries the decisions.
+- Stage 1 has about 30 variants, so a star or two near 0 is expected by
+  chance. Only patterns that repeat (across windows, across approaches or
+  across datasets) are read.
+
+How the v2 configuration is chosen:
+
+- A variant replaces v1's setting only if it beats v1 beyond the floor on
+  MELD valid and is not worse on IEMOCAP valid.
+- Otherwise v1's setting stays.
+- The chosen v2 runs once on test, and v1 remains the main result.
+
 ## Next
 
 - Our own IEMOCAP features (e5, WavLM) with leave-one-session-out. This
