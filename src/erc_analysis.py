@@ -19,6 +19,7 @@ Usage:
     python src/erc_analysis.py --runs runs/erc/iemocap_lit_iemocap_test --features lit --dataset iemocap
     python src/erc_analysis.py --runs runs/erc/meld_lit_meld_test --features lit --dataset meld
     python src/erc_analysis.py --runs runs/erc/iemocap_ours_six --features ours
+    python src/erc_analysis.py --runs runs/erc/iemocap_lit_iemocap --extra W2_w1 W2_w2 --pairs W2_w1:W2 W2_w2:W2
 """
 from __future__ import annotations
 
@@ -83,10 +84,11 @@ def main() -> None:
     ap.add_argument("--utts", default="outputs/erc/iemocap_utterances.csv")
     ap.add_argument("--pairs", nargs="+", default=PAIRS, help="A:B = A minus B")
     ap.add_argument("--n-boot", type=int, default=1000)
+    ap.add_argument("--extra", nargs="*", default=[], help="variant folders to add, e.g. W2_w1 W2_soft")
     a = ap.parse_args()
 
     runs = Path(a.runs)
-    names = [n for n in ORDER if (runs / n).is_dir()]
+    names = [n for n in ORDER if (runs / n).is_dir()] + [n for n in a.extra if (runs / n).is_dir()]
     ens = {n: ensemble(runs / n) for n in names}
     ref, cls = ens[names[0]]
     pc = [f"p_{c}" for c in cls]
