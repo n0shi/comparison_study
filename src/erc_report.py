@@ -8,6 +8,11 @@ C1 against C1 trained with other seeds (folder C1_rep, erc_train.py --seeds
 5 6 7 8 9 --tag _rep): a difference counts only if its interval excludes 0
 and it is larger than that floor (choices.md, the reading rule).
 
+Combinations (--combos, e.g. C5+W2): the mean of two approaches' seed
+ensembles, added as a row of its own. A combination's gain over its parts can
+come from averaging alone, so C5+W2 is read against C5+C2 (random edges) and
+C5+C0 (no context), never against C5 alone.
+
 Metrics: weighted F1 (the literature's), accuracy, macro F1, and cross-entropy
 against the evaluators' soft labels when the run has them (IEMOCAP).
 
@@ -29,6 +34,7 @@ from sklearn.metrics import accuracy_score, f1_score
 from common import require, setup_stdout
 
 ORDER = ["C0", "C5", "C1", "C1_rep", "C2", "C3", "W2", "W2nospk"]
+COMBOS = ["C5+W2", "C5+W2nospk", "C5+C3", "C5+C2", "C5+C0"]
 METRICS = ["wF1", "acc", "mF1", "CE_soft"]
 
 
@@ -66,12 +72,23 @@ def main() -> None:
     ap.add_argument("--ref", default="C1")
     ap.add_argument("--utts", default="outputs/erc/iemocap_utterances.csv", help="soft labels (IEMOCAP)")
     ap.add_argument("--n-boot", type=int, default=1000)
+    ap.add_argument("--combos", nargs="*", default=COMBOS, help="A+B = mean of the two seed ensembles")
     a = ap.parse_args()
 
     runs = Path(a.runs)
     names = [n for n in ORDER if (runs / n).is_dir()] + sorted(
         p.name for p in runs.iterdir() if p.is_dir() and p.name not in ORDER)
     ens = {n: ensemble(runs / n) for n in names}
+    for c in a.combos:
+        parts = c.split("+")
+        if all(p in ens for p in parts):
+            e = ens[parts[0]][0].copy()
+            pcols = [k for k in e.columns if k.startswith("p_")]
+            for p in parts[1:]:
+                require((ens[p][0].utt_id.to_numpy() == e.utt_id.to_numpy()).all(), f"{c}: parts share the rows")
+            e[pcols] = np.mean([ens[p][0][pcols].to_numpy() for p in parts], 0)
+            e.attrs["n_seeds"] = sum(ens[p][0].attrs["n_seeds"] for p in parts)
+            ens[c] = (e, ens[parts[0]][1])
     require(a.ref in ens, f"reference {a.ref} in {runs}", found=names)
     ref, cls = ens[a.ref]
     soft = None
