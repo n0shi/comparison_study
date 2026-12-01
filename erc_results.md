@@ -269,7 +269,7 @@ The pre-registered questions (floor C1 − C1_rep = +0.003 [−0.007, +0.012]):
 | W2 − C1_rep | +0.057 * | +0.076 * [+0.051, +0.105] |
 
 Not pre-registered (the stage-1 combination, read as exploration): C5+W2 =
-0.701, the best of all; C5+W2 − C5+C2 = +0.031 * [+0.010, +0.051], C5+W2 − C5
+0.701, the best of all; C5+W2 − C5+C2 = +0.008 [−0.007, +0.023], C5+W2 − C5
 = +0.007 [−0.004, +0.020].
 
 19. **With WavLM every approach gains 1–3 points and the graph gains most
@@ -278,9 +278,9 @@ Not pre-registered (the stage-1 combination, read as exploration): C5+W2 =
     misled again (finding 6).
 20. **The edge structure beats random edges again (+0.024 *)**, as in v1
     (+0.022 *): the one graph effect that has now held on two feature sets.
-21. **Averaging the graph with the BiGRU gives 70.1**, and that gain needs the
-    graph's structure: C5 + random-edge graph is 0.024 lower. It was not a
-    pre-registered question, so it is a lead, not a result.
+21. **Averaging the graph with the BiGRU gives 70.1**, but within the noise of
+    the BiGRU alone (+0.007) and of the BiGRU with a random-edge graph
+    (+0.008): the two do not complement each other measurably.
 
 ## Next
 
