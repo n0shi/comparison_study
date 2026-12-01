@@ -220,11 +220,39 @@ labels, VAD). The Kaggle copy lacked most videos (28 of 151 dialogue avi
 files). The literature's files label 53 utterances `hap` that the release
 marks `xxx` (no majority), hence 7433 against our 7380.
 
+## Stage 3: WavLM audio in place of openSMILE (IEMOCAP valid, 2026-12-01)
+
+`--lit_audio wavlm --wavlm_layer 17`: the literature's text and visual, our
+WavLM-large layer 17 (mean over time; the layer was chosen by the probe on
+sessions 1-4, without session 5 = the test). Runs in
+`runs/erc/iemocap_litwavlm17_iemocap`.
+
+| wF1 | C0 | C1 | C1_rep | C2 | C3 | W2 | W2nospk | C5 |
+|---|---|---|---|---|---|---|---|---|
+| openSMILE (v1) | 0.609 | 0.596 | 0.606 | 0.647 | 0.675 | 0.679 | 0.659 | 0.671 |
+| WavLM L17 | 0.629 | 0.636 | 0.635 | 0.655 | **0.693** | **0.692** | 0.678 | 0.664 |
+
+With WavLM: W2 − C5 = +0.028 * [+0.007, +0.046]; W2 − C1_rep = +0.057 *;
+C3 − C2 = +0.039 *; W2 − C2 = +0.037 [−0.004, +0.100]; C5 − C1_rep = +0.029
+(not significant).
+
+17. **A stronger audio lifts the models without context by about 4 points and
+    the graphs by 1–2, while the BiGRU does not gain.** For the first time a
+    graph is above the BiGRU beyond the noise (+0.028 *). On the shift subset
+    W2 is +0.046 over C5, but on 150 utterances the interval includes 0.
+18. This is IEMOCAP valid: 12 dialogues, where differences below about 0.02
+    are read as noise. The differences above are larger, but only the test
+    (31 dialogues), run once after a freeze, can confirm them.
+
 ## Next
 
-- Stage 3: the literature's features with our WavLM audio in place of
-  openSMILE (`--lit_audio wavlm`, layer 17 from the probe on sessions 1-4).
-- M3Net's own code with the C0 and C2 controls, to see whether the
-  remaining 4–5 points on IEMOCAP survive random edges.
+- Stage 3 on test: freeze the WavLM configuration and run it once.
+- M3Net's own code. Its `train.py` reports the maximum test weighted F1 over
+  the epochs, from one seed and without a validation split
+  (`get_IEMOCAP_loaders(valid=0.0, ...)`, best epoch by `test_fscore`); its
+  text is the mean of the four RoBERTa layers. Rerun it with the epoch chosen
+  on valid, 5 seeds, and random edges in place of its graph, to see how much
+  of its 71.1 comes from the test-chosen epoch and how much survives random
+  edges.
 - Our own IEMOCAP track on the official release: leave-one-session-out, text
   fine-tuned within each fold, WavLM, faces from the videos.
