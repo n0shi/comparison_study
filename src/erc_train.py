@@ -294,7 +294,8 @@ def main() -> None:
     ap.add_argument("--feat_dir", default="outputs/erc")
     ap.add_argument("--text", default="e5", choices=["e5", "roberta", "robertaft", "none"],
                     help="robertaft = erc_text_finetune.py (fine-tuned out of fold by session)")
-    ap.add_argument("--audio", default="wavlm", choices=["wavlm", "none"])
+    ap.add_argument("--audio", default="wavlm", choices=["wavlm", "wavlmft", "none"],
+                    help="wavlmft = erc_audio_finetune.py (fine-tuned out of fold by session)")
     ap.add_argument("--wavlm_layer", type=int, default=12, help="take it from the probe's best layer")
     ap.add_argument("--window", type=int, default=10, help="W2 context window (turns each side)")
     ap.add_argument("--hidden", type=int, default=256)
@@ -354,8 +355,10 @@ def main() -> None:
         if "t" in mods:
             feats["t"] = load_feat(Path(a.feat_dir) / f"feat_{a.text}.h5", ids0)
         if "a" in mods:
-            feats["a"] = load_feat(Path(a.feat_dir) / "feat_wavlm.h5", ids0, layer=a.wavlm_layer)
-        tag_data = f"iemocap_ours_{a.text}" + (f"_wavlm{a.wavlm_layer}" if "a" in mods else "")
+            feats["a"] = (load_feat(Path(a.feat_dir) / "feat_wavlmft.h5", ids0) if a.audio == "wavlmft" else
+                          load_feat(Path(a.feat_dir) / "feat_wavlm.h5", ids0, layer=a.wavlm_layer))
+        tag_data = f"iemocap_ours_{a.text}" + ((f"_wavlm{a.wavlm_layer}" if a.audio == "wavlm" else f"_{a.audio}")
+                                                      if "a" in mods else "")
     require(len(feats) > 0, "at least one modality")
     ids = df.utt_id.to_numpy()
     mods = list(feats)
