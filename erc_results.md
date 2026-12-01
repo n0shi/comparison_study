@@ -443,6 +443,42 @@ C1_rep +0.124 *; shift W2 − C1_rep +0.033 [−0.001, +0.061], W2 − C5 +0.015
     held-out session. Speaker-typed edges help on both (+2.4 \* dev, +2.5
     test), unlike on the literature's features.
 
+## The stages repeated on our features (dev only, 2026-12-01)
+
+`cluster/erc_ours_stages.slurm`: the literature-feature stages on our
+features (fine-tuned text, WavLM layer 17), leave one session out on sessions
+1-4, descriptive (nothing run on test). Differences against W2 (64.4):
+
+| variant | wF1 | − W2 |
+|---|---|---|
+| window 1 / 2 / 5 / 20 | 61.1 / 63.0 / 64.1 / 64.2 | −0.034 * / −0.015 * / −0.003 / −0.003 |
+| W2nospk (direction only) | 62.1 | −0.024 * |
+| W2_aux / W2_diff / W2_diffaux | 63.6 / 63.6 / 63.4 | −0.009 * / −0.008 / −0.010 * |
+| W2_m3train (M3Net's recipe) | 64.4 | −0.000 |
+| W2_soft | 65.1 | +0.006 |
+
+C5_m3train 61.6 (C5 63.3), C1_m3train 59.2 (C1 58.9), C2_m3train 62.2 (C2
+61.8). On the shift subset (27 % of dev): W2_aux − W2 +0.001, W2_diff − W2
+−0.002, C5_aux − C5 −0.007, W2 − C5 −0.014 (none significant).
+
+34. **The window behaves as on the literature's features**: one or two turns
+    lose 1.5–3.4 points; from 5 on it is flat.
+35. **Speaker-typed relations help on our features (+2.4 \*)**, where on the
+    literature's they did not (0 on IEMOCAP, −1.0 \* on MELD).
+36. **The shift mechanisms fail again**: −0.8 to −1.0 overall and 0 on the
+    shifts. That negative result does not depend on the features.
+37. **M3Net's recipe changes nothing for the graph** and costs the BiGRU 1.7
+    points.
+
+## WavLM fine-tuned out of fold: first run (2026-12-01)
+
+`src/erc_audio_finetune.py`, 4 epochs, lr 3e-5, 6 s crops: classifier wF1 on
+the held session 0.401 / 0.394 / 0.358 / 0.447 (sessions 1-4), below the
+frozen layer-17 probe (0.495), and the last epoch was the best in all five
+runs: the model was still learning. A second run, 15 epochs at lr 5e-5
+(`outputs/erc/ft_wavlm15`), is decided before its result; the epoch is
+still chosen on the training sessions' inner dialogues.
+
 ## Next
 
 - Stage 3 on test: done (above). M3Net: done (above).

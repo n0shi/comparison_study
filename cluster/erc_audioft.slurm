@@ -15,6 +15,9 @@
 #     SMOKE=1 sbatch --array=1 --time=0:30:00 cluster/erc_audioft.slurm   # 64 utterances, 1 epoch
 #     sbatch cluster/erc_audioft.slurm
 # then (login node): python src/erc_audio_finetune.py --merge
+# Second run (the first, 4 epochs, was still improving at its last epoch):
+#     EXTRA="--epochs 15 --lr 5e-5 --out_dir outputs/erc/ft_wavlm15" sbatch cluster/erc_audioft.slurm
+#     python src/erc_audio_finetune.py --merge --out_dir outputs/erc/ft_wavlm15
 export PATH="/mnt/home/rupyke723/miniconda3/envs/exist_vt/bin:$PATH"
 export HF_HOME=/mnt/home/rupyke723/.cache/huggingface
 export HF_HUB_OFFLINE=1
@@ -23,5 +26,5 @@ cd "$SLURM_SUBMIT_DIR"
 if [ -n "${SMOKE:-}" ]; then
     python src/erc_audio_finetune.py --held "$SLURM_ARRAY_TASK_ID" --epochs 1 --max_train 64 --out_dir outputs/erc/ft_smoke_wavlm
 else
-    python src/erc_audio_finetune.py --held "$SLURM_ARRAY_TASK_ID"
+    python src/erc_audio_finetune.py --held "$SLURM_ARRAY_TASK_ID" ${EXTRA:-}
 fi
