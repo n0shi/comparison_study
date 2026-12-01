@@ -619,7 +619,7 @@ with faces 68.1, without context 62.1. M3Net_noface − W2 (10 seeds) −0.018
     graph-against-sequence comparison in this file rests on five seeds and
     is read with that in mind. Differences of 5 points or more (context
     against none, structure against random on our features) stand.
-42. **The leak halves the measured value of context.** With text that saw
+42. **(Weakened, see finding 48.)** **The leak halves the measured value of context.** With text that saw
     the training labels, the gain of the graph over no context is +5.2 and
     of the BiGRU +4.5; with out-of-fold text +10.2 and +6.9. The no-context
     model barely moves (60.2 against 60.9), so the loss is in how much the
@@ -699,6 +699,20 @@ C3, C5 and W2 with their tuned trials and the in-sample text, seeds 0-9
 (`MODE=leak`). Compared with the tuned out-of-fold runs approach by approach;
 finding 42 stands if the context models lose clearly more than the floors and
 C1 does not.
+
+**Leak control with the tuned settings: results.** In-sample text, tuned trials,
+10 seeds: C1 60.5, C2 63.6, C3 66.1, C5 65.9, W2 66.0 (floors 0.0–0.9). The leak's
+cost, out-of-fold − in-sample, dialogue bootstrap: C1 +0.020 [−0.006, +0.043],
+C2 +0.023, C5 +0.031 [−0.004, +0.062], W2 +0.032 [+0.001, +0.060] \*; its extra
+cost for the context models over C1: C5 +0.010 [−0.014, +0.037], W2 +0.012
+[−0.015, +0.038]. With in-sample text W2 − C5 +0.001, W2 − C2 +0.024 (counts).
+
+48. **Finding 42 is withdrawn in its strong form.** With stable settings the leak
+    lowers every model by 2–3 points, the no-context model included, and the
+    context models lose only about one point more, not significantly. What
+    stands: text features fitted to the training labels cost 2–3 points on
+    test, and they do not change the ranking (graph = BiGRU, structure >
+    random edges, context > none on both).
 
 ## Next
 
