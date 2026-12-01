@@ -244,9 +244,17 @@ C3 − C2 = +0.039 *; W2 − C2 = +0.037 [−0.004, +0.100]; C5 − C1_rep = +0.
     are read as noise. The differences above are larger, but only the test
     (31 dialogues), run once after a freeze, can confirm them.
 
+**Frozen on 2026-12-01, before its test.** The stage-3 configuration is v1's
+network and settings with `--lit_audio wavlm --wavlm_layer 17`, for all eight
+folders (C0, C5, C1, C1_rep, C2, C3, W2, W2nospk), 5 seeds, run once on the
+files' test split. It is read with v1's rules. The questions, in order:
+W2 − C5 (does the graph beat the sequence?), W2 − C2 and C3 − C2 (structure
+against random edges), and W2 − C1_rep against the floor C1 − C1_rep. It is
+reported next to v1, which stays the main result.
+
 ## Next
 
-- Stage 3 on test: freeze the WavLM configuration and run it once.
+- Stage 3 on test (above).
 - M3Net's own code. Its `train.py` reports the maximum test weighted F1 over
   the epochs, from one seed and without a validation split
   (`get_IEMOCAP_loaders(valid=0.0, ...)`, best epoch by `test_fscore`); its
