@@ -653,6 +653,53 @@ Until now every ERC network used EXIST's settings unchanged. Two steps:
   is larger than the larger seed floor of the two approaches, measured as
   |seeds 0-4 − seeds 5-9| within the tuned runs.
 
+## Tuning and seed floors: results (2026-12-01)
+
+**Choice on dev** (3-seed ensembles, weighted F1; t0 = the settings used so
+far): C1 t3 0.588 (t0 0.584), C2 t5 0.620 (0.611), C3 t8 0.647 (0.629), C5 t3
+0.639 (0.626), W2 t3 0.649 (0.628). t3 = hidden 512, 1 layer, dropout 0.5,
+feature dropout 0.2, lr 3e-4, batch 4, weight decay 0.01; t5 = hidden 128, 2
+layers, dropout 0.3, feature dropout 0.4, lr 1e-3, batch 8; t8 = hidden 256,
+3 layers, dropout 0.3, feature dropout 0, lr 3e-4, batch 8, weight decay 0.1.
+
+**Test, 10 seeds, per-approach floors** (`src/erc_seedfloor.py`; floor =
+|seeds 0-4 − seeds 5-9|; "counts" = interval excludes 0 and above both floors):
+
+| our track | C1 | C2 | C3 | C5 | W2 |
+|---|---|---|---|---|---|
+| tuned: wF1 (floor) | 62.5 (0.1) | 66.0 (0.5) | 68.4 (1.8) | 68.9 (0.1) | **69.2** (0.1) |
+| v1 settings: wF1 (floor) | 60.9 (0.3) | 65.6 (0.5) | 69.6 (1.2) | 67.8 (3.1) | 71.1 (2.8) |
+
+| difference | tuned | v1 settings | literature's files (10 seeds) |
+|---|---|---|---|
+| W2 − C5 | +0.003 [−0.012, +0.016] | +0.032, counts (floor 0.031) | **−0.022, counts** (floor 0.017) |
+| W2 − C2 | **+0.032, counts** | +0.054, counts | +0.019 [−0.002, +0.041] |
+| W2 − C1 | +0.067, counts | +0.102, counts | +0.052, counts |
+| C5 − C1 | +0.064, counts | +0.069, counts | +0.074, counts |
+| C3 − C2 | +0.024 [−0.006, +0.058] | +0.040, counts | +0.018, counts |
+
+Literature's files, 10 seeds: C1 61.5, C2 64.7, C3 66.5, C5 68.9, W2 66.6.
+
+44. **Tuning stabilises the context models**: their seed floors fall from 2.8–3.1
+    points to 0.1. The settings carried over from EXIST were the noisy part.
+45. **With stable settings the graph equals the BiGRU** (+0.3 on ten seeds); on the
+    literature's files the BiGRU is ahead (−2.2, counts). Across every reading the
+    graph never beats the sequence model reliably; the +3.2 with v1 settings rests on
+    a floor of 3.1.
+46. **The structure beats random edges on our track** (+3.2 tuned, +5.4 with v1
+    settings, both counting); on the literature's files it is +1.9, short of
+    significance (C3 − C2 +1.8 counts). Context against no context counts
+    everywhere (+5 to +10).
+47. Tuned on dev, the best of our track is W2 69.2 / C5 68.9; with v1 settings W2
+    reached 71.1, but on a floor of 2.8. Both are above the literature's files with
+    the same networks (W2 66.6, C5 68.9).
+
+**Leak control with the tuned settings** (decided now, before its runs): C1, C2,
+C3, C5 and W2 with their tuned trials and the in-sample text, seeds 0-9
+(`MODE=leak`). Compared with the tuned out-of-fold runs approach by approach;
+finding 42 stands if the context models lose clearly more than the floors and
+C1 does not.
+
 ## Next
 
 - Stage 3 on test: done (above). M3Net: done (above).

@@ -21,6 +21,7 @@
 #     sbatch cluster/erc_tune.slurm
 #     python src/erc_tune_select.py
 #     MODE=test sbatch --array=0-4 cluster/erc_tune.slurm
+#     MODE=leak sbatch --array=0-4 cluster/erc_tune.slurm   # tuned settings, in-sample text
 TRIALS=(
 "--hidden 256 --layers 2 --dropout 0.3 --feat_dropout 0.2 --lr 0.001 --batch 8 --weight_decay 0.01"
 "--hidden 512 --layers 1 --dropout 0.1 --feat_dropout 0.2 --lr 0.001 --batch 8 --weight_decay 0.01"
@@ -39,11 +40,13 @@ export PATH="/mnt/home/rupyke723/miniconda3/envs/exist_vt/bin:$PATH"
 set -euo pipefail
 cd "$SLURM_SUBMIT_DIR"
 COMMON="--features ours --setup six --text robertaft --audio wavlm --wavlm_layer 17"
-if [ "${MODE:-dev}" = test ]; then
+if [ "${MODE:-dev}" = test ] || [ "${MODE:-dev}" = leak ]; then
     A=${APPROACHES[${SLURM_ARRAY_TASK_ID}]}
     K=$(awk -v a="$A" '$1 == a {print $2}' outputs/erc/tune_chosen.txt)
     [ -n "$K" ] || { echo "no chosen trial for $A"; exit 1; }
-    echo "test: $A trial $K: ${TRIALS[$K]}"
+    # MODE=leak: the same tuned settings with the in-sample text (feat_robertains.h5), the leak control
+    [ "$MODE" = leak ] && COMMON="${COMMON/--text robertaft/--text robertains}"
+    echo "$MODE: $A trial $K: ${TRIALS[$K]} ($COMMON)"
     python src/erc_train.py --approach "$A" $COMMON ${TRIALS[$K]} --seeds 0 1 2 3 4 5 6 7 8 9 --tag _tuned --test
 else
     A=${APPROACHES[$((SLURM_ARRAY_TASK_ID / 10))]}
