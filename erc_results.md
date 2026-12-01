@@ -369,8 +369,31 @@ Classifier wF1 on the held session (out of fold): 0.516 / 0.558 / 0.536 /
 0.508 (sessions 1-4), against 0.43 for the frozen RoBERTa probe. Session 5
 (the test) was encoded, not scored.
 
+## Our IEMOCAP track: plan (written 2026-12-01, before any of its runs)
+
+Our own features on the official release, instead of the literature's
+files: text = roberta-large fine-tuned out of fold by session
+(`feat_robertaft.h5`, above), audio = WavLM-large layer 17; no visual yet. v1's
+network and settings, 5 seeds, `cluster/erc_ours.slurm`.
+
+- **Development:** leave one session out on sessions 1-4 (4 folds, about
+  120 training dialogues each, every dialogue of sessions 1-4 evaluated once
+  out of fold). Ten times more dialogues than the literature's valid split,
+  so this is where choices are made. In these folds the training sessions'
+  text encoders saw the held-out session (an indirect leak, the same for
+  every approach); the test run has none.
+- **Runs on dev:** C0, C5, C1, C1_rep, C2, C3, W2, W2nospk; C1, C5, C3, W2
+  with soft labels; C1, C5, W2 on text only (diagnostic: what audio adds).
+- **One choice, made on dev by this rule:** soft labels are adopted for every
+  approach if X_soft − X exceeds the dev floor |C1 − C1_rep| in weighted F1
+  for at least three of C1, C5, C3 and W2; otherwise hard labels stay.
+  Nothing else is chosen: window, network and settings stay v1's.
+- **Test:** session 5 (the literature's test dialogues), the eight
+  approaches with the chosen labels, run once. Read with v1's rules; the
+  questions in order: W2 − C5, W2 − C2 and C3 − C2, W2 − C1_rep against the
+  floor; then the shift subsets with `src/erc_analysis.py`.
+
 ## Next
 
 - Stage 3 on test: done (above). M3Net: done (above).
-- Our own IEMOCAP track on the official release: leave-one-session-out, text
-  fine-tuned within each fold, WavLM, faces from the videos.
+- Our IEMOCAP track (plan above); then faces from the videos.

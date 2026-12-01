@@ -355,7 +355,7 @@ def main() -> None:
             feats["t"] = load_feat(Path(a.feat_dir) / f"feat_{a.text}.h5", ids0)
         if "a" in mods:
             feats["a"] = load_feat(Path(a.feat_dir) / "feat_wavlm.h5", ids0, layer=a.wavlm_layer)
-        tag_data = "iemocap_ours"
+        tag_data = f"iemocap_ours_{a.text}" + (f"_wavlm{a.wavlm_layer}" if "a" in mods else "")
     require(len(feats) > 0, "at least one modality")
     ids = df.utt_id.to_numpy()
     mods = list(feats)
