@@ -550,6 +550,17 @@ W2 71.1 and C5 66.5. W2_gru − C1_gru +0.018 [−0.005, +0.040]; W2_gru − W2
     confirm it: a fourth case of a dev or valid gain that test does not keep.
 39. **The plain graph W2 (71.1) stays the best model of our track.**
 
+## M3Net on our features: plan (written 2026-12-01, before its runs)
+
+M3Net's own code with our track's features (`src/erc_m3net.py --features
+ours`, `cluster/erc_m3net_ours.slurm`): fine-tuned text (as all four of its
+"RoBERTa layers"), WavLM layer 17, and the faces (`_face`) or zeros
+(`_noface`, text and audio only, like our W2); full model and no context
+(`_none`); README settings, 5 seeds, the epoch chosen on 10 % of the
+dialogues of sessions 1-4, session 5 run once. Nothing is chosen, so it has
+no dev stage. Read against our W2 (71.1) and C5 (66.5) on the same test:
+M3Net_noface − W2, M3Net_noface − C5, M3Net_noface − M3Net_none_noface.
+
 ## Next
 
 - Stage 3 on test: done (above). M3Net: done (above).
