@@ -33,6 +33,13 @@ with "ours" also the valid predictions at the chosen epoch in
 runs/erc/<dataset>_lit_<dataset>/M3Net[...]/. erc_report.py reads them next to
 C1_rep, C5 and W2.
 
+--features ours (IEMOCAP, protocol ours): our track's features (fine-tuned
+text as all four "RoBERTa layers", WavLM layer 17, the faces or zeros with
+--visual zeros); session 5 = test, 10 % of the dialogues of sessions 1-4
+choose the epoch; utterances without a six-class label are context only.
+Output: runs/erc/iemocap_ours_robertaft_wavlm17_six_test/M3Net[_variant]_face|_noface,
+next to our W2 / C5 test runs.
+
 --audio wavlm (IEMOCAP): our WavLM layer in place of openSMILE, as
 erc_train.py --lit_audio wavlm; runs go to iemocap_litwavlm<layer>_iemocap[_test].
 
@@ -106,6 +113,40 @@ def load_dialogues(dataset: str, lit_dir: Path) -> tuple[dict, dict]:
     return dia, order
 
 
+OURS = ["neu", "hap", "sad", "ang", "exc", "fru"]     # erc_train.py's six-class order
+
+
+def load_ours(a) -> tuple[dict, dict, dict, pd.DataFrame]:
+    """our IEMOCAP track: fine-tuned text (repeated as M3Net's four RoBERTa layers), WavLM layer 17 and the
+    faces (or zeros); labels in the literature's class order so that M3Net's class weights apply, -100 for
+    utterances without a six-class label (context only; NLLLoss ignores them). Split: session 5 = test, 10 %
+    of the dialogues of sessions 1-4 (drawn by seed) choose the epoch, the rest train."""
+    import h5py
+    df = pd.read_csv(a.utts, keep_default_na=False)
+
+    def h5(name, layer=None):
+        with h5py.File(Path(a.feat_dir) / name, "r") as h:
+            require([s.decode() for s in h["utt_id"][:]] == df.utt_id.tolist(), f"{name} rows follow the table")
+            return (h["x"][:, layer] if layer is not None else h["x"][:]).astype(np.float32)
+    t, au = h5("feat_robertaft.h5"), h5("feat_wavlm.h5", a.wavlm_layer)
+    v = h5("feat_face.h5") if a.visual == "face" else np.zeros((len(df), COMMON["D_visual"]), np.float32)
+    lit = LIT_CLASSES["iemocap"]
+    y = df.six.map({c: i for i, c in enumerate(lit)}).fillna(-100).astype(int).to_numpy()
+    dia = {}
+    for d, g in df.groupby("dialog", sort=True):
+        g = g.sort_values("turn")
+        ix = g.index.to_numpy()
+        dia[d] = dict(r=[t[ix]] * 4, a=au[ix], v=v[ix], y=y[ix].astype(np.int64), utt=g.utt_id.tolist(),
+                      spk=np.array([[1, 0] if s == "M" else [0, 1] for s in g.gender], np.float32))
+    sess = df.groupby("dialog").session.first()
+    dev = sorted(sess[sess < 5].index)
+    rng = np.random.default_rng(a.seed * 100 + 1)
+    val = set(rng.permutation(dev)[:max(2, int(round(0.1 * len(dev))))])
+    order = {"train": [d for d in dev if d not in val], "valid": sorted(val), "test": sorted(sess[sess == 5].index)}
+    order["paper_train"] = dev
+    return dia, order, dict(zip(df.utt_id, df.session)), df
+
+
 def collate(dia: dict, keys: list, device):
     """their collate_fn: (seq, batch, dim) padded tensors, umask (batch, seq), labels (batch, seq)."""
     import torch
@@ -130,7 +171,7 @@ def seed_everything(seed: int) -> None:
     torch.backends.cudnn.deterministic = True
 
 
-def build(dataset: str, variant: str, device, d_audio: int | None = None):
+def build(dataset: str, variant: str, device, d_audio: int | None = None, d_visual: int | None = None):
     import torch
     from torch import nn
     from model import FocalLoss, Model
@@ -138,7 +179,7 @@ def build(dataset: str, variant: str, device, d_audio: int | None = None):
     model = Model("GRU", 1024, s["D_g"], 150, 100, 100, 100, COMMON["graph_h"], n_speakers=s["n_speakers"],
                   max_seq_len=200, window_past=10, window_future=10, n_classes=len(LIT_CLASSES[dataset]),
                   dropout=s["dropout"], graph_type="hyper", graph_construct="direct", use_residue=False,
-                  D_m_v=COMMON["D_visual"], D_m_a=d_audio or s["D_audio"], modals="avl", att_type="concat_DHT",
+                  D_m_v=d_visual or COMMON["D_visual"], D_m_a=d_audio or s["D_audio"], modals="avl", att_type="concat_DHT",
                   av_using_lstm=False, dataset=dataset.upper(), use_speaker=True, use_modal=False, norm="BN",
                   num_L=COMMON["num_L"], num_K=s["num_K"])
 
@@ -214,13 +255,27 @@ def run_pass(model, loss_fn, dia, keys, seed, device, opt=None, shuffle=False, e
 def wf1(probs: dict, dia: dict, keys: list) -> float:
     y = np.concatenate([dia[k]["y"] for k in keys])
     p = np.concatenate([probs[k] for k in keys]).argmax(1)
-    return float(f1_score(y, p, average="weighted"))
+    ok = y >= 0                                          # our track: context-only utterances carry -100
+    return float(f1_score(y[ok], p[ok], average="weighted"))
 
 
 def write(probs: dict, dia: dict, keys: list, cls: list, path: Path, session: dict) -> None:
     rows = [dict(utt_id=u, session=session.get(u, -1), y=int(dia[k]["y"][j]),
                  **{f"p_{c}": float(probs[k][j, ci]) for ci, c in enumerate(cls)})
             for k in sorted(keys) for j, u in enumerate(dia[k]["utt"])]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(rows).to_csv(path, index=False, float_format="%.5f", lineterminator=LF)
+
+
+def write_ours(probs: dict, dia: dict, keys: list, df: pd.DataFrame, path: Path) -> None:
+    lit = LIT_CLASSES["iemocap"]
+    where = {u: (k, j) for k in keys for j, u in enumerate(dia[k]["utt"])}
+    rows = []
+    for u, sess, lab in zip(df.utt_id, df.session, df.six):
+        if u in where and lab in OURS:
+            k, j = where[u]
+            rows.append(dict(utt_id=u, session=int(sess), y=OURS.index(lab),
+                             **{f"p_{c}": float(probs[k][j, lit.index(c)]) for c in OURS}))
     path.parent.mkdir(parents=True, exist_ok=True)
     pd.DataFrame(rows).to_csv(path, index=False, float_format="%.5f", lineterminator=LF)
 
@@ -237,6 +292,10 @@ def main() -> None:
                     help="IEMOCAP: the files' openSMILE, or our WavLM layer --wavlm_layer (as erc_train.py --lit_audio)")
     ap.add_argument("--wavlm_layer", type=int, default=17)
     ap.add_argument("--feat_dir", default="outputs/erc")
+    ap.add_argument("--features", default="lit", choices=["lit", "ours"],
+                    help="ours (IEMOCAP, protocol ours): fine-tuned text, WavLM --wavlm_layer, faces")
+    ap.add_argument("--visual", default="face", choices=["face", "zeros"], help="ours: faces, or zeros")
+    ap.add_argument("--utts", default="outputs/erc/iemocap_utterances.csv")
     ap.add_argument("--m3net_dir", default="/mnt/project/perun2601420/erc_data/third_party/M3NET")
     ap.add_argument("--lit_dir", default="/mnt/project/perun2601420/erc_data/lit_features/m3net")
     ap.add_argument("--out_root", default="runs/erc")
@@ -248,10 +307,17 @@ def main() -> None:
     stub_modules()
     sys.path.insert(0, str(Path(a.m3net_dir).resolve()))
 
-    dia, order = load_dialogues(a.dataset, Path(a.lit_dir))
-    cls = LIT_CLASSES[a.dataset]
-    tag_data = f"{a.dataset}_lit"
-    if a.audio == "wavlm":
+    df_ours = None
+    if a.features == "ours":
+        require(a.dataset == "iemocap" and a.protocol == "ours", "our features: IEMOCAP, protocol ours")
+        dia, order, session, df_ours = load_ours(a)
+        cls = LIT_CLASSES[a.dataset]
+        tag_data = f"iemocap_ours_robertaft_wavlm{a.wavlm_layer}"
+    else:
+        dia, order = load_dialogues(a.dataset, Path(a.lit_dir))
+        cls = LIT_CLASSES[a.dataset]
+        tag_data = f"{a.dataset}_lit"
+    if a.features == "lit" and a.audio == "wavlm":
         require(a.dataset == "iemocap", "our WavLM features exist for IEMOCAP only")
         import h5py
         with h5py.File(Path(a.feat_dir) / "feat_wavlm.h5", "r") as h:
@@ -263,15 +329,18 @@ def main() -> None:
             d["a"] = x[[pos[u] for u in d["utt"]]]
         tag_data = f"{a.dataset}_litwavlm{a.wavlm_layer}"
     d_audio = next(iter(dia.values()))["a"].shape[1]
-    session = {u: int(k[4]) for k in dia for u in dia[k]["utt"]} if a.dataset == "iemocap" else {}
+    d_visual = next(iter(dia.values()))["v"].shape[1]
+    if a.features == "lit":
+        session = {u: int(k[4]) for k in dia for u in dia[k]["utt"]} if a.dataset == "iemocap" else {}
     epochs = a.epochs or SETTINGS[a.dataset]["epochs"]
     train_keys = order["paper_train"] if a.protocol == "paper" else order["train"]
-    name = "M3Net" + ("paper" if a.protocol == "paper" else "") + ("" if a.variant == "full" else f"_{a.variant}")
+    name = ("M3Net" + ("paper" if a.protocol == "paper" else "") + ("" if a.variant == "full" else f"_{a.variant}")
+            + ({"face": "_face", "zeros": "_noface"}[a.visual] if a.features == "ours" else ""))
     print(f"{name} {a.dataset} seed {a.seed}: train {len(train_keys)} dialogues, valid {len(order['valid'])}, "
           f"test {len(order['test'])}, {epochs} epochs", flush=True)
 
     seed_everything(a.seed)
-    model, loss_fn, opt = build(a.dataset, a.variant, device, d_audio)
+    model, loss_fn, opt = build(a.dataset, a.variant, device, d_audio, d_visual)
     shuffle = a.dataset == "meld"
     hist, best, best_test, best_valid = [], None, None, None
     for e in range(epochs):
@@ -295,12 +364,15 @@ def main() -> None:
     sel = hist[best]
     print(f"chosen epoch {sel['epoch']} ({'valid' if a.protocol == 'ours' else 'test'}): test wF1 {sel['test_wF1']:.4f}; "
           f"max test over epochs {max(h['test_wF1'] for h in hist):.4f}")
-    test_dir = Path(a.out_root) / f"{tag_data}_{a.dataset}_test" / name
-    write(best_test, dia, order["test"], cls, test_dir / f"seed{a.seed}.csv", session)
-    if best_valid is not None:
+    test_dir = Path(a.out_root) / (f"{tag_data}_six_test" if a.features == "ours" else f"{tag_data}_{a.dataset}_test") / name
+    if a.features == "ours":
+        write_ours(best_test, dia, order["test"], df_ours, test_dir / f"seed{a.seed}.csv")
+    else:
+        write(best_test, dia, order["test"], cls, test_dir / f"seed{a.seed}.csv", session)
+    if best_valid is not None and a.features == "lit":
         write(best_valid, dia, order["valid"], cls,
               Path(a.out_root) / f"{tag_data}_{a.dataset}" / name / f"seed{a.seed}.csv", session)
-    info = dict(model="M3Net", code=a.m3net_dir, audio=a.audio, protocol=a.protocol, variant=a.variant, seed=a.seed,
+    info = dict(model="M3Net", code=a.m3net_dir, features=a.features, visual=a.visual, audio=a.audio, protocol=a.protocol, variant=a.variant, seed=a.seed,
                 epochs=epochs, settings={**COMMON, **SETTINGS[a.dataset]}, chosen=sel, history=hist)
     (test_dir / f"seed{a.seed}.json").write_text(json.dumps(info, indent=1) + LF, encoding="utf-8")
     print(f"-> {test_dir}")
