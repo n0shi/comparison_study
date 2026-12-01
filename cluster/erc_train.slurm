@@ -18,6 +18,8 @@
 #     SMOKE=1 EXTRA="--features lit --dataset iemocap" sbatch --array=2 --time=0:20:00 cluster/erc_train.slurm
 #     EXTRA="--features lit --dataset iemocap" sbatch cluster/erc_train.slurm
 #     EXTRA="--features lit --dataset meld" sbatch cluster/erc_train.slurm
+# Literature features with our WavLM instead of openSMILE (IEMOCAP; runs/erc/iemocap_litwavlm17_iemocap):
+#     WAVLM_LAYER=17 EXTRA="--features lit --dataset iemocap --lit_audio wavlm" sbatch cluster/erc_train.slurm
 # then: python src/erc_report.py --runs runs/erc/iemocap_lit_iemocap
 # task 7 = C1 again with seeds 5-9 (folder C1_rep): the noise floor of erc_report.py
 APPROACHES=(C0 C5 C1 C2 C3 W2 W2nospk C1)

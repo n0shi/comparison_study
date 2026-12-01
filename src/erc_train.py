@@ -23,6 +23,11 @@ Stage-2 options (aimed at emotion shifts, where v1's graphs gain nothing):
                    from the same speaker's previous labelled utterance (binary,
                    loss weight L); speakers' first utterances are not targets
 
+Literature features with a stronger audio (stage 3):
+  --lit_audio wavlm  IEMOCAP: the files' openSMILE vector (1582) is replaced by
+                   our WavLM layer --wavlm_layer (1024, mean over time, looked
+                   up by utt_id); text, visual and the split stay the files'
+
 Protocol (setup "cv", the default): sessions 1-4, leave one session out (4
 folds, no speaker in both train and evaluation). Within a fold, 10 % of the
 training dialogues (by seed) choose the epoch (early stopping on weighted F1).
@@ -58,11 +63,18 @@ LF = chr(10)
 
 
 # ------------------------------------------------------------------ data
-def load_feat(path: Path, ids: np.ndarray, layer: int | None = None) -> np.ndarray:
+def load_feat(path: Path, ids: np.ndarray, layer: int | None = None, by_id: bool = False) -> np.ndarray:
+    """rows of an h5 feature file for ids; by_id: look them up (the literature's order differs from ours)."""
     with h5py.File(path, "r") as h:
         fid = np.array([s.decode() for s in h["utt_id"][:]])
         x = h["x"][:, layer] if layer is not None else h["x"][:]
-    require((fid == ids).all(), f"{path.name} rows follow the utterance table", found=int((fid != ids).sum()))
+    if by_id:
+        pos = pd.Series(np.arange(len(fid)), index=fid)
+        require(pd.Index(ids).isin(pos.index).all(), f"{path.name} covers every utterance",
+                found=int((~pd.Index(ids).isin(pos.index)).sum()))
+        x = x[pos[ids].to_numpy()]
+    else:
+        require((fid == ids).all(), f"{path.name} rows follow the utterance table", found=int((fid != ids).sum()))
     return x.astype(np.float32)
 
 
@@ -296,6 +308,9 @@ def main() -> None:
     ap.add_argument("--dataset", default="iemocap", choices=["iemocap", "meld"], help="lit only; ours is IEMOCAP")
     ap.add_argument("--lit_dir", default="/mnt/project/perun2601420/erc_data/lit_features/m3net")
     ap.add_argument("--lit_text", default="r1", choices=["r1", "rmean"], help="RoBERTa layer 1, or the mean of the 4")
+    ap.add_argument("--lit_audio", default="opensmile", choices=["opensmile", "wavlm"],
+                    help="lit, IEMOCAP: the files' openSMILE audio, or our WavLM layer --wavlm_layer "
+                         "(runs go to <dataset>_litwavlm<layer>_<dataset>)")
     ap.add_argument("--mods", nargs="+", default=None, choices=["t", "a", "v"],
                     help="modalities (default: ours t a, lit t a v)")
     a = ap.parse_args()
@@ -306,9 +321,14 @@ def main() -> None:
         import erc_lit_data
         print(f"lit features: {a.dataset} from {a.lit_dir}")
         df, all_feats, cls = erc_lit_data.load(a.dataset, a.lit_dir, a.lit_text, a.utts)
+        tag_data = f"{a.dataset}_lit"
+        if a.lit_audio == "wavlm":
+            require(a.dataset == "iemocap", "our WavLM features exist for IEMOCAP only")
+            all_feats["a"] = load_feat(Path(a.feat_dir) / "feat_wavlm.h5", df.utt_id.to_numpy(),
+                                       layer=a.wavlm_layer, by_id=True)
+            tag_data = f"{a.dataset}_litwavlm{a.wavlm_layer}"
         mods = a.mods or ["t", "a", "v"]
         feats = {m: all_feats[m] for m in mods}
-        tag_data = f"{a.dataset}_lit"
     else:
         require(a.dataset == "iemocap", "our features exist for IEMOCAP only")
         cls = CLASSES[a.setup]
