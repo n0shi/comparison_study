@@ -781,3 +781,23 @@ C1, C2, C5 and W2 run on it with their trials chosen on dev for our track,
 seeds 0-9, test once (`cluster/erc_c0x_ctx.slurm`). Read as before: W2 − C1,
 W2 − C2, W2 − C5 with the per-approach floors, and each against its
 counterpart on our features.
+
+**The context step: results (test, 10 seeds, 2026-12-02).** Node feature =
+the C0x t a vector (out of fold by session; held-session wF1 of C0x itself
+0.606 / 0.568 / 0.586 / 0.593 for sessions 1-4):
+
+| test wF1 | C1 | C2 | C5 | W2 | C0x t a alone |
+|---|---|---|---|---|---|
+| on C0x vectors (floor) | 61.9 (0.1) | 66.1 (0.2) | **70.4** (0.2) | 69.5 (1.0) | 62.9 |
+| on our features, tuned | 62.5 | 66.0 | 68.9 | 69.2 | |
+
+W2 − C1 +0.076 [+0.052, +0.097] counts; W2 − C2 +0.034 [+0.020, +0.049]
+counts; W2 − C5 −0.010 [−0.022, +0.004]; C5 − C1 +0.085 counts.
+
+51. **Context adds the same on top of part 1's model** as on our features:
+    +7.6 for the graph, +8.5 for the BiGRU, and the structure beats random
+    edges (+3.4). The BiGRU on C0x vectors (70.4) is the best single number of
+    our IEMOCAP track, at M3Net's honest level (69.8 on the literature's files).
+52. **The graph still does not beat the BiGRU** (−1.0, inside W2's floor of
+    1.0): with a third input (after the literature's files and our features)
+    the ranking is the same.
