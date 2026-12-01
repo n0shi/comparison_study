@@ -292,7 +292,8 @@ def main() -> None:
     ap.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2, 3, 4])
     ap.add_argument("--utts", default="outputs/erc/iemocap_utterances.csv")
     ap.add_argument("--feat_dir", default="outputs/erc")
-    ap.add_argument("--text", default="e5", choices=["e5", "roberta", "none"])
+    ap.add_argument("--text", default="e5", choices=["e5", "roberta", "robertaft", "none"],
+                    help="robertaft = erc_text_finetune.py (fine-tuned out of fold by session)")
     ap.add_argument("--audio", default="wavlm", choices=["wavlm", "none"])
     ap.add_argument("--wavlm_layer", type=int, default=12, help="take it from the probe's best layer")
     ap.add_argument("--window", type=int, default=10, help="W2 context window (turns each side)")
