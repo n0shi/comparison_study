@@ -233,10 +233,37 @@ def build_model(mods, R, p1, torch, nn):
     return C0X()
 
 
+def merge_emb(a, mod_tag: str) -> None:
+    """feat_c0x<mods>.h5 in the table's row order: every session encoded by a C0x that did not train on it."""
+    df = pd.read_csv(a.utts, keep_default_na=False)
+    parts = {}
+    srcs = [Path(a.out_root) / f"iemocap_c0x_{mod_tag}_six" / "C0x" / f"emb_seed{a.emb_seed}_held{k}.h5" for k in (1, 2, 3, 4)]
+    srcs.append(Path(a.out_root) / f"iemocap_c0x_{mod_tag}_six_test" / "C0x" / f"emb_seed{a.emb_seed}.h5")
+    for p in srcs:
+        require(p.is_file(), f"{p} exists (erc_c0x.py --held k / --test with --save_emb, seed {a.emb_seed})")
+        with h5py.File(p, "r") as h:
+            parts.update(zip((s.decode() for s in h["utt_id"][:]), h["x"][:]))
+    missing = sorted(set(df.utt_id) - set(parts))
+    require(not missing, "the five sessions cover the table", found=(len(missing), missing[:3]))
+    x = np.stack([parts[u] for u in df.utt_id])
+    require(np.isfinite(x.astype(np.float32)).all(), "finite vectors")
+    out = Path(a.feat_dir) / f"feat_c0x{mod_tag}.h5"
+    with h5py.File(out, "w") as h:
+        h.create_dataset("x", data=x.astype(np.float16))
+        h.create_dataset("utt_id", data=np.array(df.utt_id.tolist(), dtype="S"))
+        h.attrs["model"] = f"C0x ({mod_tag}) fused vector, seed {a.emb_seed}, out of fold by session (erc_c0x.py)"
+    print(f"{x.shape} -> {out}")
+
+
 def main() -> None:
     setup_stdout()
     ap = argparse.ArgumentParser()
-    ap.add_argument("--part1-root", required=True, help="part-1 vlm_quad code directory (model.py, losses.py)")
+    ap.add_argument("--part1-root", help="part-1 vlm_quad code directory (model.py, losses.py)")
+    ap.add_argument("--merge_emb", action="store_true",
+                    help="write outputs/erc/feat_c0x<mods>.h5: sessions 1-4 from the --held runs, session 5 from "
+                         "the --test run, seed --emb_seed (each session encoded by a model that did not train on it)")
+    ap.add_argument("--emb_seed", type=int, default=0)
+    ap.add_argument("--feat_dir", default="outputs/erc")
     ap.add_argument("--utts", default="outputs/erc/iemocap_utterances_official.csv")
     ap.add_argument("--inputs", default="outputs/erc/c0x_inputs")
     ap.add_argument("--mods", nargs="+", default=["t", "a", "v"], choices=["t", "a", "v"])
@@ -250,8 +277,12 @@ def main() -> None:
     ap.add_argument("--out_root", default="runs/erc")
     ap.add_argument("--tag", default="")
     a = ap.parse_args()
+    mod_tag = "".join(m for m in ("t", "a", "v") if m in a.mods)
+    if a.merge_emb:
+        return merge_emb(a, mod_tag)
     require(a.test != (a.held is not None), "exactly one of --test and --held k")
     require("t" in a.mods, "the text stream is part of every variant (its CLS pool is part 1's design)")
+    require(a.part1_root is not None, "--part1-root")
 
     root = Path(a.part1_root)
     require(all((root / n).is_file() for n in ("model.py", "losses.py", "labels.py")),
@@ -321,12 +352,12 @@ def main() -> None:
     def to_dev(b):
         return {k: v.to(device, non_blocking=True) for k, v in b.items()}
 
-    mod_tag = "".join(m for m in ("t", "a", "v") if m in a.mods)
     out_dir = Path(a.out_root) / (f"iemocap_c0x_{mod_tag}_six" + ("_test" if a.test else "")) / f"C0x{a.tag}"
     out_dir.mkdir(parents=True, exist_ok=True)
 
     for seed in a.seeds:
         t_seed = time.time()
+        stem = f"seed{seed}" + ("" if a.test else f"_held{a.held}")
         random.seed(seed)
         np.random.seed(seed)
         torch.manual_seed(seed)
@@ -441,19 +472,19 @@ def main() -> None:
         res.insert(1, "session", pred_session)
         res.insert(2, "y", pred.y.to_numpy()[lab])
         res["fold"] = pred_session
-        res.to_csv(out_dir / f"seed{seed}.csv", index=False, float_format="%.5f", lineterminator=LF)
+        res.to_csv(out_dir / f"{stem}.csv", index=False, float_format="%.5f", lineterminator=LF)
         info = dict(streams=streams, recipe=R, seed=seed, fit_sessions=fit_sessions, pred_session=pred_session,
                     n_train=len(tr), n_val=len(va), best_epoch=best_ep, history=hist,
                     minutes=round((time.time() - t_seed) / 60, 1))
         if not a.test:    # session 5 is the test set: its score is read with erc_seedfloor.py, not here
             info["held_wF1"] = float(f1_score(res.y, pp[lab].argmax(1), average="weighted"))
             print(f"seed {seed}: held session {pred_session} wF1 {info['held_wF1']:.4f}")
-        (out_dir / f"seed{seed}.json").write_text(json.dumps(info, indent=1) + LF, encoding="utf-8")
+        (out_dir / f"{stem}.json").write_text(json.dumps(info, indent=1) + LF, encoding="utf-8")
         if a.save_emb:
-            with h5py.File(out_dir / f"emb_seed{seed}.h5", "w") as h:
+            with h5py.File(out_dir / f"emb_{stem}.h5", "w") as h:
                 h.create_dataset("x", data=emb.astype(np.float16))
                 h.create_dataset("utt_id", data=np.array(pred.utt_id.tolist(), dtype="S"))
-        print(f"seed {seed}: best epoch {best_ep}, {info['minutes']} min -> {out_dir}/seed{seed}.csv", flush=True)
+        print(f"seed {seed}: best epoch {best_ep}, {info['minutes']} min -> {out_dir}/{stem}.csv", flush=True)
         del model, opt, ema, best_state
         torch.cuda.empty_cache()
 

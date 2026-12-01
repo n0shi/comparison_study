@@ -746,3 +746,38 @@ IEMOCAP. C0x is that model with IEMOCAP's streams (`src/erc_c0x.py`,
   against the context models (C5 68.9, W2 69.2), which it is not expected to
   reach. Questions: does part 1's fusion beat our per-utterance network on the
   same inputs, and what does the video stream add (t a v − t a)?
+
+## C0x: results (test, session 5, 2026-12-02)
+
+Weighted F1 of the 5-seed ensembles, on the 1,622 labelled utterances of
+session 5 (`src/erc_seedfloor.py`; C0x has no second seed set, so no floor of
+its own; C1 tuned has 0.05). About 8 / 20 minutes per run without / with video.
+
+| test wF1 | C0x t a v | C0x t a | C0x t v | C1 tuned | C0 (MLP) | C5 tuned | W2 tuned |
+|---|---|---|---|---|---|---|---|
+| | 61.1 | **62.9** | 50.5 | 62.5 | 62.1 | 68.9 | 69.2 |
+
+C0x t a − C1 tuned +0.004 [−0.028, +0.040]; C0x t a v − C1 tuned −0.014
+[−0.054, +0.031]; C0x t v − C1 tuned −0.120 \* [−0.164, −0.072]; C0x t a v −
+C0x t a (the video) −0.018 [−0.040, +0.004]; C0x t a − C0 (MLP) +0.008
+[−0.025, +0.043]; C5 tuned − C0x t a v +0.078 \*, W2 tuned − C0x t a v +0.081 \*.
+
+49. **Part 1's model, moved to IEMOCAP, equals our per-utterance network**
+    (62.9 against 62.5 with text and audio). Its cross-attention fusion and
+    end-to-end text fine-tuning buy nothing over a fine-tuned text vector and
+    WavLM concatenated; both stay 6-7 points below the context models.
+50. **With part 1's own streams (text and video) it reaches 50.5**: without
+    audio, IEMOCAP's utterance is mostly undecidable from words and faces.
+    The video stream costs 1.8 points next to audio (n.s.), as the faces and
+    DenseNet did (findings 11 and the faces rule).
+
+**The context step (decided now, before its runs).** C0x sees one utterance.
+Does context add to it as it adds to our features? The C0x t a vector (the
+pooled fused vector, 1024) becomes the node feature: sessions 1-4 encoded out
+of fold (`--held k`, seed 0), session 5 by the test run of seed 0
+(`--merge_emb`, `outputs/erc/feat_c0xta.h5`). t a, not t a v: the visual
+stream is out of our track by the dev rule of the faces, before this test.
+C1, C2, C5 and W2 run on it with their trials chosen on dev for our track,
+seeds 0-9, test once (`cluster/erc_c0x_ctx.slurm`). Read as before: W2 − C1,
+W2 − C2, W2 − C5 with the per-approach floors, and each against its
+counterpart on our features.
