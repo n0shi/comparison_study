@@ -65,8 +65,13 @@ IEMOCAP_W = [1 / 0.086747, 1 / 0.144406, 1 / 0.227883, 1 / 0.160585, 1 / 0.12771
 
 
 def stub_modules() -> None:
-    """their imports that our environment lacks: ipdb (unused) and torch_scatter.scatter_add."""
+    """their imports that our environment (PyG 2.8) lacks: ipdb (unused), torch_scatter.scatter_add,
+    and topk_pool.topk (moved to pool.select.topk; imported, unused)."""
     sys.modules.setdefault("ipdb", types.ModuleType("ipdb"))
+    import torch_geometric.nn.pool.topk_pool as tp
+    if not hasattr(tp, "topk"):
+        from torch_geometric.nn.pool.select.topk import topk
+        tp.topk = topk
     if "torch_scatter" not in sys.modules:
         from torch_geometric.utils import scatter
         ts = types.ModuleType("torch_scatter")
