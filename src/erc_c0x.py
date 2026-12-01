@@ -9,7 +9,8 @@ EMAModel) are imported from the part-1 code (--part1-root), not copied.
 
 Streams (--mods):
   t  the utterance transcript through XLM-R-large (part 1's transcript stream)
-  v  16 frames of the speaker's half through VideoMAE-base, pooled to 8
+  v  16 frames of the speaker's half through VideoMAE-base with its attention
+     biases loaded (videomae_fix.py, as for C0 in this study), pooled to 8
      temporal tokens (part 1's video stream, one clip per utterance)
   a  WavLM-large layer 17 tokens (erc_c0x_inputs.py), projected to the fusion
      width with a position and a type embedding: the one added stream (part 1
@@ -114,7 +115,8 @@ class Inputs:
 
 
 def build_model(mods, R, p1, torch, nn):
-    from transformers import AutoModel, VideoMAEModel
+    from transformers import AutoModel
+    from videomae_fix import load_videomae
 
     class C0X(nn.Module):
         def __init__(self):
@@ -126,7 +128,8 @@ def build_model(mods, R, p1, torch, nn):
                 self.text_proj = nn.Linear(self.text_enc.config.hidden_size, D)
                 self.trn_type_emb = nn.Parameter(torch.randn(1, 1, D) * 0.02)
             if "video" in self.streams:
-                self.video_enc = VideoMAEModel.from_pretrained(R["video_model"])
+                # attention biases loaded (videomae_fix.py), as for C0 in this study
+                self.video_enc = load_videomae(R["video_model"])
                 cv = self.video_enc.config
                 self.t_pool = cv.num_frames // cv.tubelet_size
                 self.video_proj = nn.Linear(cv.hidden_size, D)
