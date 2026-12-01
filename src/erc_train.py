@@ -28,6 +28,11 @@ Literature features with a stronger audio (stage 3):
                    our WavLM layer --wavlm_layer (1024, mean over time, looked
                    up by utt_id); text, visual and the split stay the files'
 
+Hybrid (--pre_gru): one BiGRU layer over the dialogue's nodes (all modalities
+concatenated, residual, LayerNorm) before the graph layers, as M3Net runs its
+graph on a BiGRU's output; C1 with it is the same model with no edges, so
+W2 --pre_gru against C1 --pre_gru is what the graph adds on top of the sequence.
+
 Training recipe check: --class_weight inv with --lr 1e-4 --batch 16
 --epochs 80 --patience 80 --weight_decay 3e-5 is M3Net's recipe (README: Adam lr 1e-4, batch 16,
 80 epochs, no early stopping, 1 / frequency class weights) on our network.
@@ -168,28 +173,38 @@ def make_model(in_dims: dict, n_out: int, hp: dict, approach: str):
                 self.gru = nn.GRU(width, width // 2, num_layers=hp["layers"], batch_first=True,
                                   bidirectional=True, dropout=hp["dropout"] if hp["layers"] > 1 else 0.0)
                 self.gru_norm = nn.LayerNorm(width)
+            if hp["pre_gru"]:                        # hybrid: a BiGRU over the dialogue before the graph layers
+                self.pre_gru = nn.GRU(width, width // 2, num_layers=1, batch_first=True, bidirectional=True)
+                self.pre_norm = nn.LayerNorm(width)
             self.head = nn.Sequential(nn.Linear(width, d), nn.GELU(), nn.Dropout(hp["dropout"]),
                                       nn.Linear(d, n_out))
             self.shift_head = nn.Linear(width, 1) if hp["shift_aux"] > 0 else None
             self.z = None
 
+        def seq(self, gru, z, b):
+            """run a BiGRU over each dialogue's nodes (in dialogue order within each graph)."""
+            sizes = torch.bincount(b[mods[0]].batch).tolist()
+            seqs = nn.utils.rnn.pad_sequence(list(torch.split(z, sizes)), batch_first=True)
+            packed = nn.utils.rnn.pack_padded_sequence(seqs, torch.tensor(sizes), batch_first=True,
+                                                       enforce_sorted=False)   # the backward pass skips padding
+            o, _ = gru(packed)
+            o, _ = nn.utils.rnn.pad_packed_sequence(o, batch_first=True)
+            return torch.cat([o[i, :n] for i, n in enumerate(sizes)])
+
         def forward(self, b):
             h = {m: self.norm_in[m](self.inp[m](self.feat_drop(b[m].x)) + self.spk(b[m].spk)) for m in mods}
+            if hp["pre_gru"]:
+                z0 = torch.cat([h[m] for m in mods], 1)
+                z0 = self.pre_norm(z0 + self.drop(self.seq(self.pre_gru, z0, b)))
+                h = dict(zip(mods, torch.split(z0, d, 1)))
             ei_d = {et: b[et].edge_index for et in ets}
             ea_d = {et: b[et].edge_attr for et in ets}
             for conv, own, norm in zip(self.convs, self.own, self.norms):
                 msg = conv(h, ei_d, edge_attr_dict=ea_d) if conv is not None else {}
                 h = {m: norm[m](h[m] + self.drop(nn.functional.gelu(own[m](h[m]) + msg.get(m, 0)))) for m in mods}
             z = torch.cat([h[m] for m in mods], 1)
-            if approach == "C5":                     # nodes are in dialogue order within each graph
-                sizes = torch.bincount(b[mods[0]].batch).tolist()
-                seqs = nn.utils.rnn.pad_sequence(list(torch.split(z, sizes)), batch_first=True)
-                packed = nn.utils.rnn.pack_padded_sequence(seqs, torch.tensor(sizes), batch_first=True,
-                                                           enforce_sorted=False)   # the backward pass skips padding
-                o, _ = self.gru(packed)
-                o, _ = nn.utils.rnn.pad_packed_sequence(o, batch_first=True)
-                o = torch.cat([o[i, :n] for i, n in enumerate(sizes)])
-                z = self.gru_norm(z + self.drop(o))
+            if approach == "C5":
+                z = self.gru_norm(z + self.drop(self.seq(self.gru, z, b)))
             self.z = z
             return self.head(z)
 
@@ -313,6 +328,8 @@ def main() -> None:
     ap.add_argument("--class_weight", default="none", choices=["none", "inv"],
                     help="inv = 1 / class frequency in the loss (M3Net's IEMOCAP recipe)")
     ap.add_argument("--msg", default="gat", choices=["gat", "gat+diff"], help="graph message (stage 2)")
+    ap.add_argument("--pre_gru", action="store_true",
+                    help="hybrid: a BiGRU over the dialogue before the graph layers (controls: C1 / C2 with it)")
     ap.add_argument("--shift_aux", type=float, default=0.0, help="weight of the emotion-shift auxiliary loss")
     ap.add_argument("--tag", default="", help="suffix of the run folder, e.g. _w5")
     ap.add_argument("--out_root", default="runs/erc")
@@ -371,7 +388,7 @@ def main() -> None:
     in_dims = {m: x.shape[1] for m, x in feats.items()}
     hp = {k: getattr(a, k) for k in ["hidden", "layers", "dropout", "feat_dropout", "lr", "weight_decay",
                                        "batch", "epochs", "patience", "target", "msg", "shift_aux",
-                                       "class_weight"]}
+                                       "class_weight", "pre_gru"]}
     dialogs = make_dialogues(df, feats, cls, a.approach, a.window)
     n_edges = sum(int(d[et].edge_index.shape[1]) for d in dialogs for et in d.edge_types)
     print(f"{a.approach} {tag_data}: {len(dialogs)} dialogues, {int((df.y >= 0).sum())} targets, classes {cls}, "

@@ -504,6 +504,24 @@ were trained on the same labels, so they carry much of the same
 information, while the frozen layer keeps prosody that the text lacks (a
 reading, not tested).
 
+## Faces and the hybrid: rules (written 2026-12-01, before any of these runs)
+
+Two more questions on our features (fine-tuned text, WavLM layer 17, hard
+labels), `cluster/erc_ours_v.slurm`, dev first.
+
+- **Faces** (`src/erc_iemocap_faces.py`): the speaker's and the listener's
+  face, YuNet + a ViT trained on facial expressions, averaged over the
+  utterance's frames; which half of the video shows which actor is decided
+  per dialogue from mouth movement. The eight approaches run on dev with
+  `--visual face`. **Rule:** the faces go to a test pass if C1 with them
+  beats C1 without them by more than the dev floor (0.011), or W2 with them
+  beats W2 without them by more than it.
+- **Hybrid** (`--pre_gru`): one BiGRU over the dialogue before the graph
+  layers, as M3Net does; C1 / C2 / C3 / W2 with it on dev (the folder
+  names end in `_gru`). **Rule:** C1_gru, C2_gru, C3_gru and W2_gru go to a
+  test pass if W2_gru beats both C5 and C1_gru by more than the dev floor.
+- Anything that does not pass its rule is reported from dev only.
+
 ## Next
 
 - Stage 3 on test: done (above). M3Net: done (above).
