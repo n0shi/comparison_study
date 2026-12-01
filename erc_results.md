@@ -630,6 +630,29 @@ with faces 68.1, without context 62.1. M3Net_noface − W2 (10 seeds) −0.018
 43. **On our features M3Net does not beat our simple graph** (69.2 against
     71.1, n.s.); its faces cost it a point, as they cost ours nothing.
 
+## Tuning and per-approach seed floors: rules (written 2026-12-01, before the runs)
+
+Until now every ERC network used EXIST's settings unchanged. Two steps:
+
+- **Seed replicas** (`cluster/erc_reps.slurm`), test, seeds 5-9, nothing
+  chosen: on our track C2, C3, W2nospk (W2, C5, C1 already have them); on the
+  literature's features W2, C5, C2, C3. Each approach then has two five-seed
+  sets; |set 0-4 − set 5-9| is its seed floor.
+- **Tuning** (`cluster/erc_tune.slurm`, `src/erc_tune_select.py`), our track
+  only (fine-tuned text, WavLM layer 17, hard labels). Grid: hidden {128, 256,
+  512}, layers {1, 2, 3}, dropout {0.1, 0.3, 0.5}, feature dropout {0, 0.2,
+  0.4}, lr {3e-4, 1e-3, 3e-3}, batch {4, 8, 16}, weight decay {0.01, 0.1}.
+  Ten trials, the same for every approach: t0 = the settings used so far, t1-t9
+  drawn once (numpy seed 2026). Each of C1, C2, C3, C5 and W2 runs every trial
+  on dev (leave one session out on sessions 1-4) with seeds 0-2. **Each
+  approach takes its trial with the highest dev weighted F1 of the 3-seed
+  ensemble** (ties: the lower trial). The five tuned approaches then run once
+  on test with seeds 0-9 (`<A>_tuned`).
+- **Reading on test:** W2 − C5, W2 − C2, W2 − C1 of the 10-seed ensembles.
+  A difference counts if its dialogue-bootstrap interval excludes 0 **and** it
+  is larger than the larger seed floor of the two approaches, measured as
+  |seeds 0-4 − seeds 5-9| within the tuned runs.
+
 ## Next
 
 - Stage 3 on test: done (above). M3Net: done (above).
