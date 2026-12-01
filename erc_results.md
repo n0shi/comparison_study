@@ -331,6 +331,44 @@ every variant is within 1.5 points, M3Net − C1_rep +0.002.
 26. **On MELD context does nothing for M3Net either**: its full model equals
     its no-context model's level within noise, as for every model of ours.
 
+## Stage 4: M3Net with WavLM, our network with M3Net's recipe (test, 2026-12-01)
+
+`cluster/erc_stage4.slurm`. IEMOCAP, ensembles of 5 seeds, test wF1.
+
+| | none | BiGRU only | graph only | full | `paper` protocol |
+|---|---|---|---|---|---|
+| M3Net, openSMILE | 61.5 | 66.8 | 68.0 | 69.8 | 70.2 |
+| M3Net, WavLM | 60.1 | 68.1 | 69.2 | **70.3** | 71.0 |
+
+With WavLM, per seed: ours 67.7 ± 0.9, `paper` 69.6 ± 0.6 (best seed 70.1).
+M3Net − our C5 +0.009 [−0.032, +0.057], M3Net − W2 +0.010
+[−0.029, +0.048]; M3Net − C1_rep +0.085 *.
+
+Our network with M3Net's recipe (`_m3train`: lr 1e-4, batch 16, 80 epochs,
+no early stopping, 1 / frequency class weights, weight decay 3e-5),
+openSMILE: C1 60.2, C2 65.7, C5 68.0, W2 67.0 (v1: 61.2, 64.4, 67.8, 66.6).
+W2_m3train − C2_m3train +0.013 [−0.011, +0.034]; M3Net − C5_m3train +0.017
+[−0.016, +0.055].
+
+27. **With WavLM the honest gap between M3Net and our models is one point**
+    (70.3 against 69.3 / 69.4), well inside the noise. With openSMILE it was
+    two to three. Its published protocol adds 0.7 on the ensemble and about
+    2 points per seed.
+28. **M3Net's decomposition holds with WavLM**: graph only +9.1, BiGRU only
+    +8.0, both +10.2. The two kinds of context still overlap almost fully.
+29. **M3Net's training recipe does not explain its lead**: on our network it
+    moves every approach by less than 1.5 points and does not change their
+    order. What remains (2–3 points with openSMILE) is architecture or
+    width, and it is not significant on 31 dialogues.
+
+## Our IEMOCAP track: text fine-tuned out of fold (2026-12-01)
+
+`src/erc_text_finetune.py` on the official release: roberta-large on the
+utterance alone, each session encoded by a model that did not see it.
+Classifier wF1 on the held session (out of fold): 0.516 / 0.558 / 0.536 /
+0.508 (sessions 1-4), against 0.43 for the frozen RoBERTa probe. Session 5
+(the test) was encoded, not scored.
+
 ## Next
 
 - Stage 3 on test: done (above). M3Net: done (above).
