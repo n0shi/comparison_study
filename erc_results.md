@@ -282,15 +282,57 @@ Not pre-registered (the stage-1 combination, read as exploration): C5+W2 =
     the BiGRU alone (+0.007) and of the BiGRU with a random-edge graph
     (+0.008): the two do not complement each other measurably.
 
+## M3Net under our protocol (test, 2026-12-01)
+
+`src/erc_m3net.py` runs the authors' code (github.com/feiyuchen7/M3NET,
+unchanged; three shims for PyG 2.8: `torch_scatter.scatter_add`, `topk`, and
+HypergraphConv's `size` under `target_to_source`) with their README's
+settings, on the same features and test split as v1 (openSMILE audio).
+Reading the code changed the picture of the model: **M3Net runs a 2-layer
+BiGRU over the dialogue on the text before its graph**, and its graph is
+complete within the dialogue (no window, no random-edge control possible).
+So its context comes from two places, and the variants take them apart:
+`nogru` runs the same GRU on every utterance alone, `noctx` gives the graph
+every utterance as its own dialogue, `none` does both. `paper` is their
+protocol (train on train + valid, epoch with the best test score); the
+others choose the epoch on valid. 5 seeds each.
+
+| test wF1 | IEMOCAP: seed mean ± sd | IEMOCAP: ensemble | MELD: ensemble |
+|---|---|---|---|
+| reported in the paper (one run) | 71.1 | | 65.8 |
+| `paper` protocol | 68.3 ± 0.9 (best seed 69.7) | 70.2 | 66.2 |
+| ours (epoch on valid) | 68.0 ± 1.1 | **69.8** | 65.5 |
+| `nogru` (graph context only) | 66.2 ± 1.0 | 68.0 | 65.6 |
+| `noctx` (BiGRU context only) | 66.1 ± 0.3 | 66.8 | 65.8 |
+| `none` (no context) | 59.1 ± 0.5 | 61.5 | 64.7 |
+| our W2 / C5 / C1_rep (v1) | | 66.6 / 67.8 / 60.8 | 65.4 / 66.2 / 65.4 |
+
+IEMOCAP differences (dialogue bootstrap): M3Net − M3Net_none +0.082 *;
+M3Net − C5 +0.019 [−0.012, +0.054]; M3Net − W2 +0.032 [−0.006, +0.074];
+M3Net − C1_rep +0.089 *; M3Net_nogru − M3Net_none +0.064 *, M3Net_noctx −
+M3Net_none +0.052 *; M3Net − M3Net_nogru +0.018 [−0.009, +0.042]. On MELD
+every variant is within 1.5 points, M3Net − C1_rep +0.002.
+
+22. **The published 71.1 is not reached even with the paper's own protocol**:
+    in our environment no seed exceeds 69.7, and the mean is 68.3. Choosing
+    the epoch on test adds about 1.2 points per seed (max over epochs 69.2
+    against 68.0 at the valid-chosen epoch); training on the 12 valid
+    dialogues adds nothing (its max over epochs is 68.3). The rest of the gap is the reported
+    run itself (one seed) or the software versions.
+23. **Without context M3Net is our C1** (61.5 against 61.2): the two
+    networks start from the same floor, so the comparison above it is fair.
+24. **M3Net's graph context alone (+6.4) is larger than ours (W2 − C1 +5.4)
+    and its BiGRU context alone (+5.2) about equals our C5's (+6.7).** Both
+    together give +8.2: the two overlap, they are far from additive.
+25. **M3Net is the best model on IEMOCAP under an honest protocol (69.8),
+    but not significantly better than our BiGRU (+1.9) or W2 (+3.2).** It is
+    a better-trained network (lr 1e-4, class weights, BatchNorm, 80 epochs,
+    a 512-wide hypergraph) with our weaker settings frozen from EXIST.
+26. **On MELD context does nothing for M3Net either**: its full model equals
+    its no-context model's level within noise, as for every model of ours.
+
 ## Next
 
-- Stage 3 on test: done (above).
-- M3Net's own code. Its `train.py` reports the maximum test weighted F1 over
-  the epochs, from one seed and without a validation split
-  (`get_IEMOCAP_loaders(valid=0.0, ...)`, best epoch by `test_fscore`); its
-  text is the mean of the four RoBERTa layers. Rerun it with the epoch chosen
-  on valid, 5 seeds, and random edges in place of its graph, to see how much
-  of its 71.1 comes from the test-chosen epoch and how much survives random
-  edges.
+- Stage 3 on test: done (above). M3Net: done (above).
 - Our own IEMOCAP track on the official release: leave-one-session-out, text
   fine-tuned within each fold, WavLM, faces from the videos.
