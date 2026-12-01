@@ -522,6 +522,34 @@ labels), `cluster/erc_ours_v.slurm`, dev first.
   test pass if W2_gru beats both C5 and C1_gru by more than the dev floor.
 - Anything that does not pass its rule is reported from dev only.
 
+### Faces and the hybrid: results (2026-12-01)
+
+**The face layout, checked.** The release's README: in a dialogue id the
+letter after the session (Ses01**F**_impro01) is the actor wearing the MoCap
+markers, and an utterance's last letter (…_**M**000) is its speaker, which is
+what `erc_iemocap_parse.py` takes. Which half of the video shows whom is not
+documented; the mouth rule put the marker-wearing actor on the left in 149
+of 149 dialogues where it could be measured. Two dialogues (Ses05F_script02_1
+and _2) have no face in the right half at all; there the naming rule decides.
+YuNet found a face in 99 % of the sampled frames of both halves.
+
+**Faces, dev** (`runs/erc/iemocap_ours_robertaft_wavlm17_face_six`): C0 60.2,
+C1 58.6, C1_rep 58.4, C2 62.3, C3 63.3, W2 64.5, W2nospk 63.4, C5 63.8.
+**By the rule: C1 with faces − C1 = −0.003, W2 with faces − W2 = +0.000; the
+faces do not go to test.** The speaker's and the listener's face add nothing
+to text and audio, as the literature's visual features did not (finding 11).
+
+**Hybrid, test** (it passed its rule on dev: W2_gru − C5 +0.012 \*, W2_gru −
+C1_gru +0.018 \*): C1_gru 66.1, C2_gru 67.5, C3_gru 70.0, W2_gru 67.9, against
+W2 71.1 and C5 66.5. W2_gru − C1_gru +0.018 [−0.005, +0.040]; W2_gru − W2
+−0.032 \*; C3_gru − C5 +0.035 \*.
+
+38. **A BiGRU in front of the graph does not help on test**: the hybrid is
+    3.2 points below the plain graph, and its lead over its own no-edge
+    control (+1.8) is no longer significant. Dev chose it, test did not
+    confirm it: a fourth case of a dev or valid gain that test does not keep.
+39. **The plain graph W2 (71.1) stays the best model of our track.**
+
 ## Next
 
 - Stage 3 on test: done (above). M3Net: done (above).
