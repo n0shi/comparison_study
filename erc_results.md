@@ -252,9 +252,39 @@ W2 − C5 (does the graph beat the sequence?), W2 − C2 and C3 − C2 (structur
 against random edges), and W2 − C1_rep against the floor C1 − C1_rep. It is
 reported next to v1, which stays the main result.
 
+### Stage 3 on test (one pass, 2026-12-01)
+
+| test wF1 (IEMOCAP) | C0 | C1 | C1_rep | C2 | C3 | W2 | W2nospk | C5 |
+|---|---|---|---|---|---|---|---|---|
+| openSMILE (v1) | 0.612 | 0.612 | 0.608 | 0.644 | 0.659 | 0.666 | 0.667 | 0.678 |
+| WavLM L17 | 0.621 | 0.620 | 0.618 | 0.669 | 0.675 | **0.693** | 0.681 | **0.694** |
+
+The pre-registered questions (floor C1 − C1_rep = +0.003 [−0.007, +0.012]):
+
+| | v1 (openSMILE) | WavLM |
+|---|---|---|
+| W2 − C5 | −0.013 [−0.032, +0.007] | −0.000 [−0.022, +0.025] |
+| W2 − C2 | +0.022 * | +0.024 * [+0.003, +0.045] |
+| C3 − C2 | | +0.005 [−0.025, +0.032] |
+| W2 − C1_rep | +0.057 * | +0.076 * [+0.051, +0.105] |
+
+Not pre-registered (the stage-1 combination, read as exploration): C5+W2 =
+0.701, the best of all; C5+W2 − C5+C2 = +0.031 * [+0.010, +0.051], C5+W2 − C5
+= +0.007 [−0.004, +0.020].
+
+19. **With WavLM every approach gains 1–3 points and the graph gains most
+    (+2.7)**, but on test it only draws level with the BiGRU (0.693 against
+    0.694). The +0.028 of valid did not survive: valid's 12 dialogues
+    misled again (finding 6).
+20. **The edge structure beats random edges again (+0.024 *)**, as in v1
+    (+0.022 *): the one graph effect that has now held on two feature sets.
+21. **Averaging the graph with the BiGRU gives 70.1**, and that gain needs the
+    graph's structure: C5 + random-edge graph is 0.024 lower. It was not a
+    pre-registered question, so it is a lead, not a result.
+
 ## Next
 
-- Stage 3 on test (above).
+- Stage 3 on test: done (above).
 - M3Net's own code. Its `train.py` reports the maximum test weighted F1 over
   the epochs, from one seed and without a validation split
   (`get_IEMOCAP_loaders(valid=0.0, ...)`, best epoch by `test_fscore`); its
