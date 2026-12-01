@@ -492,6 +492,18 @@ it is a stronger feature for one utterance on its own. Either way the first
 test pass (layer 17) stays reported; the second is read with the same
 questions.
 
+**Dev with the fine-tuned WavLM** (`runs/erc/iemocap_ours_robertaft_wavlmft_six`):
+C0 58.3, C1 58.1, C1_rep 58.1, C2 62.9, C3 63.3, W2 64.6, W2nospk 63.5, C5
+64.3. W2 − C5 +0.003 [−0.007, +0.013]; W2 − C2 +0.017 *; C5 − C2 +0.013 *.
+
+**By the rule: C1 with it − C1 with layer 17 = −0.008**, not above the floor,
+so **the fine-tuned audio does not replace layer 17 and no second test pass
+is run.** On its own the fine-tuned audio is the stronger classifier
+(0.547 against 0.495), but next to the fine-tuned text it adds less: both
+were trained on the same labels, so they carry much of the same
+information, while the frozen layer keeps prosody that the text lacks (a
+reading, not tested).
+
 ## Next
 
 - Stage 3 on test: done (above). M3Net: done (above).
