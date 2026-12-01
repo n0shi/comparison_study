@@ -393,6 +393,56 @@ network and settings, 5 seeds, `cluster/erc_ours.slurm`.
   questions in order: W2 − C5, W2 − C2 and C3 − C2, W2 − C1_rep against the
   floor; then the shift subsets with `src/erc_analysis.py`.
 
+## Our IEMOCAP track: results (2026-12-01)
+
+**Dev** (leave one session out on sessions 1-4; floor |C1 − C1_rep| = 0.011),
+weighted F1: C0 58.4, C1 58.9, C1_rep 57.8, C2 61.8, C3 63.7, W2 64.4,
+W2nospk 62.1, C5 63.3; soft: C1 58.8, C5 64.0, C3 64.8, W2 65.1. Text only:
+C1 51.1, C5 58.5, W2 58.2 (audio adds about 6–8 points).
+
+**The rule on soft labels:** X_soft − X = −0.001 (C1), +0.007 (C5), +0.010
+(C3), +0.006 (W2), none above the floor 0.011, so **hard labels stay**. (Soft
+labels lower the cross-entropy against the evaluators by about 0.2 for
+every approach, as before.)
+
+Dev differences: W2 − C5 +0.011 [−0.003, +0.025]; W2 − C2 +0.027 *;
+W2 − W2nospk +0.024 *; C3 − C2 +0.020 *.
+
+**Test** (session 5, one pass; floor C1 − C1_rep −0.003 [−0.019, +0.011]):
+
+| test wF1 | C0 | C1 | C1_rep | C2 | C3 | W2 | W2nospk | C5 |
+|---|---|---|---|---|---|---|---|---|
+| our features | 62.1 | 60.6 | 60.9 | 65.8 | 69.7 | **71.1** | 68.6 | 66.5 |
+| literature, v1 | 61.2 | 61.2 | 60.8 | 64.4 | 65.9 | 66.6 | 66.7 | 67.8 |
+
+| | test | dev |
+|---|---|---|
+| W2 − C5 | **+0.046 *** [+0.020, +0.073] | +0.011 [−0.003, +0.025] |
+| W2 − C2 | **+0.052 *** [+0.018, +0.088] | +0.027 * |
+| C3 − C2 | +0.038 * [+0.009, +0.067] | +0.020 * |
+| W2 − C1_rep | +0.102 * [+0.078, +0.123] | +0.066 * |
+
+Shift subsets (test): no shift W2 − C5 +0.056 *, W2 − C2 +0.065 *, W2 −
+C1_rep +0.124 *; shift W2 − C1_rep +0.033 [−0.001, +0.061], W2 − C5 +0.015.
+
+30. **On our own leak-free features the graph beats the BiGRU (+4.6 \*) and
+    random edges (+5.2 \*) on test**, the first time either holds. W2 reaches
+    71.1, the number M3Net reports with its test-chosen epoch, here without
+    visual features, with one pass on test and epochs chosen on held-out
+    dialogues.
+31. **The graph's gain still comes where the emotion persists** (+12.4 over
+    no context, +5.6 over the BiGRU); on shifts it is +3.3, not significant.
+32. **The two feature tracks disagree on graph against sequence**: with the
+    literature's text (fine-tuned on the training labels, so near-perfect on
+    training utterances) the BiGRU equals the graph; with out-of-fold text
+    the graph is ahead. A plausible reading, not yet tested: when the node's
+    own text is honest about its uncertainty, the model must lean on
+    context, and the graph's long window and typed edges use it better.
+33. **Dev predicted the sign but not the size**: every test difference above
+    is larger than on dev, where the training sessions' encoders had seen the
+    held-out session. Speaker-typed edges help on both (+2.4 \* dev, +2.5
+    test), unlike on the literature's features.
+
 ## Next
 
 - Stage 3 on test: done (above). M3Net: done (above).
