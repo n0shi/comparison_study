@@ -139,6 +139,17 @@ def build(dataset: str, variant: str, device):
                   av_using_lstm=False, dataset=dataset.upper(), use_speaker=True, use_modal=False, norm="BN",
                   num_L=COMMON["num_L"], num_K=s["num_K"])
 
+    # PyG 1.x checked x_j against size[0] and x_i against size[1] whatever the flow; PyG 2.x follows the
+    # flow. Their HypergraphConv switches to target_to_source for its second (edge -> node) propagate
+    # with size=(edges, nodes) in 1.x terms: swap it there so 2.x reads the same sizes.
+    for mod in model.modules():
+        if type(mod).__name__ == "HypergraphConv":
+            def propagate(edge_index, size=None, _orig=mod.propagate, _mod=mod, **kw):
+                if size is not None and _mod.flow == "target_to_source":
+                    size = (size[1], size[0])
+                return _orig(edge_index, size=size, **kw)
+            mod.propagate = propagate
+
     if variant in ("nogru", "none"):
         class PerUtterance(nn.Module):
             """the same GRU on sequences of length 1: a gated per-utterance layer, no context."""
