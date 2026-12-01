@@ -425,7 +425,7 @@ W2 − W2nospk +0.024 *; C3 − C2 +0.020 *.
 Shift subsets (test): no shift W2 − C5 +0.056 *, W2 − C2 +0.065 *, W2 −
 C1_rep +0.124 *; shift W2 − C1_rep +0.033 [−0.001, +0.061], W2 − C5 +0.015.
 
-30. **On our own leak-free features the graph beats the BiGRU (+4.6 \*) and
+30. **(Withdrawn, see finding 40.)** On our own leak-free features the graph beats the BiGRU (+4.6 \*) and
     random edges (+5.2 \*) on test**, the first time either holds. W2 reaches
     71.1, the number M3Net reports with its test-chosen epoch, here without
     visual features, with one pass on test and epochs chosen on held-out
@@ -579,6 +579,56 @@ is chosen), `cluster/erc_leak.slurm`:
   test (`W2_rep`, `C5_rep`): is W2 − C5 = +0.046 a property of the models or
   of seeds 0-4? It holds if W2_rep − C5_rep is also above 0 beyond the
   floor.
+
+## Seed replica, leak control and M3Net on our features: results (2026-12-01)
+
+**Seed replica** (out-of-fold text, test). By its rule it **fails**: W2 with
+seeds 5-9 is 68.3, C5 with seeds 5-9 is 69.6, W2_rep − C5_rep −0.013
+[−0.037, +0.011]. The two seed sets of one model differ by more than any
+floor we had: W2 0-4 − W2 5-9 +0.028 \*, C5 0-4 − C5 5-9 −0.031 \*, against
+C1 − C1_rep 0.003. The dialogue bootstrap does not see this: it resamples
+dialogues, not trainings (the same lesson as EXIST's seed replica).
+
+Pooling the ten seeds (ensembles of seeds 0-9): W2 71.1, C5 67.8, C1 60.9;
+W2 − C5 +0.032 [+0.006, +0.061], W2 − C2 +0.052 \*, W2 − C1 +0.102 \*,
+C5 − C1 +0.069 \*. With a seed-set spread of about 3 points per five seeds,
+W2 − C5 = +3.2 on ten seeds is about 1.5 times its seed noise: **a lead
+that leans the graph's way, not an established one.**
+
+**Leak control** (the same fine-tuned RoBERTa, in-sample for sessions 1-4,
+as in the literature's files), test, 5 seeds: C1 60.2, C1_rep 60.5, C2 63.1,
+C3 64.5, C5 64.7, W2 65.4, W2nospk 64.7. W2 − C5 +0.007 [−0.006, +0.020];
+W2 − C2 +0.023 \*; W2 − C1 +0.052 \*; C5 − C1 +0.045 \*.
+
+| test wF1 | C1 | C5 | W2 | W2 − C1 | C5 − C1 |
+|---|---|---|---|---|---|
+| out-of-fold text (10 seeds) | 60.9 | 67.8 | 71.1 | +10.2 \* | +6.9 \* |
+| in-sample text (the leak) | 60.2 | 64.7 | 65.4 | +5.2 \* | +4.5 \* |
+| literature's files (v1) | 61.2 | 67.8 | 66.6 | +5.4 \* | +6.6 \* |
+
+**M3Net on our features** (5 seeds, test): with zeros for visual 69.2,
+with faces 68.1, without context 62.1. M3Net_noface − W2 (10 seeds) −0.018
+[−0.052, +0.019]; − C5 (10 seeds) +0.014 [−0.012, +0.039]; faces − zeros
+−0.011.
+
+40. **Finding 30 is withdrawn**: "the graph beats the BiGRU on our features"
+    was seeds 0-4. On ten seeds the graph leads by 3.2 points, within about
+    1.5 seed-noise units: suggestive, not shown.
+41. **The seed floor must be measured per approach.** C1 − C1_rep (0.3
+    points) understated the spread of the context models tenfold; every
+    graph-against-sequence comparison in this file rests on five seeds and
+    is read with that in mind. Differences of 5 points or more (context
+    against none, structure against random on our features) stand.
+42. **The leak halves the measured value of context.** With text that saw
+    the training labels, the gain of the graph over no context is +5.2 and
+    of the BiGRU +4.5; with out-of-fold text +10.2 and +6.9. The no-context
+    model barely moves (60.2 against 60.9), so the loss is in how much the
+    context models learn to use context: on training utterances the leaked
+    text is nearly right on its own. The literature's files give the leaked
+    numbers (+5.4). This difference (about 5 points) is larger than the seed
+    noise.
+43. **On our features M3Net does not beat our simple graph** (69.2 against
+    71.1, n.s.); its faces cost it a point, as they cost ours nothing.
 
 ## Next
 
