@@ -21,6 +21,7 @@
 #     SMOKE=1 sbatch --array=6 --time=0:20:00 cluster/erc_ours.slurm
 #     sbatch cluster/erc_ours.slurm
 #     MODE=test EXTRA="" sbatch --array=0-7 cluster/erc_ours.slurm
+# Fine-tuned WavLM (erc_audio_finetune.py) in place of layer 17: AUDIO=wavlmft (tasks 0-7)
 # then: python src/erc_report.py --runs runs/erc/iemocap_ours_robertaft_wavlm17_six --utts outputs/erc/iemocap_utterances.csv
 CONFIGS=("C0" "C5" "C1" "C1 --seeds 5 6 7 8 9 --tag _rep" "C2" "C3" "W2" "W2nospk"
          "C1 --target soft --tag _soft" "C5 --target soft --tag _soft" "C3 --target soft --tag _soft" "W2 --target soft --tag _soft"
@@ -36,7 +37,7 @@ echo "task ${SLURM_ARRAY_TASK_ID} ($MODE): $A $REST $TEST"
 export PATH="/mnt/home/rupyke723/miniconda3/envs/exist_vt/bin:$PATH"
 set -euo pipefail
 cd "$SLURM_SUBMIT_DIR"
-COMMON="--features ours --setup six --text robertaft --audio wavlm --wavlm_layer 17"
+COMMON="--features ours --setup six --text robertaft --audio ${AUDIO:-wavlm} --wavlm_layer 17"
 if [ -n "${SMOKE:-}" ]; then
     python src/erc_train.py --approach "$A" $COMMON $REST $TEST --seeds 0 --epochs 3 --out_root runs/erc_smoke
 else

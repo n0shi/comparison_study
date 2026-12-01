@@ -479,6 +479,19 @@ runs: the model was still learning. A second run, 15 epochs at lr 5e-5
 (`outputs/erc/ft_wavlm15`), is decided before its result; the epoch is
 still chosen on the training sessions' inner dialogues.
 
+## WavLM fine-tuned out of fold: second run, and the rule for it
+
+15 epochs, lr 5e-5: classifier wF1 on the held session 0.545 / 0.573 /
+0.542 / 0.527 (sessions 1-4; frozen layer-17 probe 0.495).
+
+**Rule, written before the runs with it** (2026-12-01): the eight approaches
+are run on dev with `--audio wavlmft` (hard labels, as chosen above). The
+fine-tuned audio replaces layer 17 for a second test pass only if C1 with
+it beats C1 with layer 17 on dev by more than the dev floor (0.011), i.e. if
+it is a stronger feature for one utterance on its own. Either way the first
+test pass (layer 17) stays reported; the second is read with the same
+questions.
+
 ## Next
 
 - Stage 3 on test: done (above). M3Net: done (above).
