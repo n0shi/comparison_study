@@ -33,6 +33,9 @@ with "ours" also the valid predictions at the chosen epoch in
 runs/erc/<dataset>_lit_<dataset>/M3Net[...]/. erc_report.py reads them next to
 C1_rep, C5 and W2.
 
+--audio wavlm (IEMOCAP): our WavLM layer in place of openSMILE, as
+erc_train.py --lit_audio wavlm; runs go to iemocap_litwavlm<layer>_iemocap[_test].
+
 Usage (cluster, GPU):
     python src/erc_m3net.py --dataset iemocap --protocol ours --variant full --seed 0
     python src/erc_m3net.py --dataset meld --protocol paper --variant full --seed 0 --epochs 2   # smoke
@@ -127,7 +130,7 @@ def seed_everything(seed: int) -> None:
     torch.backends.cudnn.deterministic = True
 
 
-def build(dataset: str, variant: str, device):
+def build(dataset: str, variant: str, device, d_audio: int | None = None):
     import torch
     from torch import nn
     from model import FocalLoss, Model
@@ -135,7 +138,7 @@ def build(dataset: str, variant: str, device):
     model = Model("GRU", 1024, s["D_g"], 150, 100, 100, 100, COMMON["graph_h"], n_speakers=s["n_speakers"],
                   max_seq_len=200, window_past=10, window_future=10, n_classes=len(LIT_CLASSES[dataset]),
                   dropout=s["dropout"], graph_type="hyper", graph_construct="direct", use_residue=False,
-                  D_m_v=COMMON["D_visual"], D_m_a=s["D_audio"], modals="avl", att_type="concat_DHT",
+                  D_m_v=COMMON["D_visual"], D_m_a=d_audio or s["D_audio"], modals="avl", att_type="concat_DHT",
                   av_using_lstm=False, dataset=dataset.upper(), use_speaker=True, use_modal=False, norm="BN",
                   num_L=COMMON["num_L"], num_K=s["num_K"])
 
@@ -230,6 +233,10 @@ def main() -> None:
     ap.add_argument("--variant", default="full", choices=["full", "nogru", "noctx", "none"])
     ap.add_argument("--seed", type=int, required=True)
     ap.add_argument("--epochs", type=int, default=None, help="default: the README's (IEMOCAP 80, MELD 15)")
+    ap.add_argument("--audio", default="opensmile", choices=["opensmile", "wavlm"],
+                    help="IEMOCAP: the files' openSMILE, or our WavLM layer --wavlm_layer (as erc_train.py --lit_audio)")
+    ap.add_argument("--wavlm_layer", type=int, default=17)
+    ap.add_argument("--feat_dir", default="outputs/erc")
     ap.add_argument("--m3net_dir", default="/mnt/project/perun2601420/erc_data/third_party/M3NET")
     ap.add_argument("--lit_dir", default="/mnt/project/perun2601420/erc_data/lit_features/m3net")
     ap.add_argument("--out_root", default="runs/erc")
@@ -243,6 +250,19 @@ def main() -> None:
 
     dia, order = load_dialogues(a.dataset, Path(a.lit_dir))
     cls = LIT_CLASSES[a.dataset]
+    tag_data = f"{a.dataset}_lit"
+    if a.audio == "wavlm":
+        require(a.dataset == "iemocap", "our WavLM features exist for IEMOCAP only")
+        import h5py
+        with h5py.File(Path(a.feat_dir) / "feat_wavlm.h5", "r") as h:
+            fid = [s.decode() for s in h["utt_id"][:]]
+            x = h["x"][:, a.wavlm_layer].astype(np.float32)
+        pos = dict(zip(fid, range(len(fid))))
+        for d in dia.values():
+            require(all(u in pos for u in d["utt"]), "feat_wavlm.h5 covers every utterance")
+            d["a"] = x[[pos[u] for u in d["utt"]]]
+        tag_data = f"{a.dataset}_litwavlm{a.wavlm_layer}"
+    d_audio = next(iter(dia.values()))["a"].shape[1]
     session = {u: int(k[4]) for k in dia for u in dia[k]["utt"]} if a.dataset == "iemocap" else {}
     epochs = a.epochs or SETTINGS[a.dataset]["epochs"]
     train_keys = order["paper_train"] if a.protocol == "paper" else order["train"]
@@ -251,7 +271,7 @@ def main() -> None:
           f"test {len(order['test'])}, {epochs} epochs", flush=True)
 
     seed_everything(a.seed)
-    model, loss_fn, opt = build(a.dataset, a.variant, device)
+    model, loss_fn, opt = build(a.dataset, a.variant, device, d_audio)
     shuffle = a.dataset == "meld"
     hist, best, best_test, best_valid = [], None, None, None
     for e in range(epochs):
@@ -275,12 +295,12 @@ def main() -> None:
     sel = hist[best]
     print(f"chosen epoch {sel['epoch']} ({'valid' if a.protocol == 'ours' else 'test'}): test wF1 {sel['test_wF1']:.4f}; "
           f"max test over epochs {max(h['test_wF1'] for h in hist):.4f}")
-    test_dir = Path(a.out_root) / f"{a.dataset}_lit_{a.dataset}_test" / name
+    test_dir = Path(a.out_root) / f"{tag_data}_{a.dataset}_test" / name
     write(best_test, dia, order["test"], cls, test_dir / f"seed{a.seed}.csv", session)
     if best_valid is not None:
         write(best_valid, dia, order["valid"], cls,
-              Path(a.out_root) / f"{a.dataset}_lit_{a.dataset}" / name / f"seed{a.seed}.csv", session)
-    info = dict(model="M3Net", code=a.m3net_dir, protocol=a.protocol, variant=a.variant, seed=a.seed,
+              Path(a.out_root) / f"{tag_data}_{a.dataset}" / name / f"seed{a.seed}.csv", session)
+    info = dict(model="M3Net", code=a.m3net_dir, audio=a.audio, protocol=a.protocol, variant=a.variant, seed=a.seed,
                 epochs=epochs, settings={**COMMON, **SETTINGS[a.dataset]}, chosen=sel, history=hist)
     (test_dir / f"seed{a.seed}.json").write_text(json.dumps(info, indent=1) + LF, encoding="utf-8")
     print(f"-> {test_dir}")

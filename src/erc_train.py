@@ -28,6 +28,10 @@ Literature features with a stronger audio (stage 3):
                    our WavLM layer --wavlm_layer (1024, mean over time, looked
                    up by utt_id); text, visual and the split stay the files'
 
+Training recipe check: --class_weight inv with --lr 1e-4 --batch 16
+--epochs 80 --patience 80 --weight_decay 3e-5 is M3Net's recipe (README: Adam lr 1e-4, batch 16,
+80 epochs, no early stopping, 1 / frequency class weights) on our network.
+
 Protocol (setup "cv", the default): sessions 1-4, leave one session out (4
 folds, no speaker in both train and evaluation). Within a fold, 10 % of the
 training dialogues (by seed) choose the epoch (early stopping on weighted F1).
@@ -216,6 +220,11 @@ def run_fold(train: list, evals: list, in_dims: dict, n_out: int, hp: dict, appr
     else:
         fit = train
     model = make_model(in_dims, n_out, hp, approach).to(device)
+    weight = None
+    if hp["class_weight"] == "inv":   # M3Net's recipe: 1 / class frequency of the training targets
+        yt = torch.cat([d[ymod].y for d in fit])
+        cnt = torch.bincount(yt[yt >= 0], minlength=n_out).float().clamp(min=1)
+        weight = (cnt.sum() / cnt).to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=hp["lr"], weight_decay=hp["weight_decay"])
     gen = torch.Generator().manual_seed(seed)
     loader = DataLoader(fit, batch_size=hp["batch"], shuffle=True, generator=gen)
@@ -251,7 +260,7 @@ def run_fold(train: list, evals: list, in_dims: dict, n_out: int, hp: dict, appr
                 q = q[keep] / q[keep].sum(1, keepdim=True)
                 loss = -(q * torch.log_softmax(logits[keep], -1)).sum(1).mean()
             else:
-                loss = torch.nn.functional.cross_entropy(logits, y[m])
+                loss = torch.nn.functional.cross_entropy(logits, y[m], weight=weight)
             if hp["shift_aux"] > 0:
                 sh = b[mod0].shift
                 ok = sh >= 0
@@ -297,6 +306,8 @@ def main() -> None:
     ap.add_argument("--epochs", type=int, default=60)
     ap.add_argument("--patience", type=int, default=10)
     ap.add_argument("--target", default="hard", choices=["hard", "soft"])
+    ap.add_argument("--class_weight", default="none", choices=["none", "inv"],
+                    help="inv = 1 / class frequency in the loss (M3Net's IEMOCAP recipe)")
     ap.add_argument("--msg", default="gat", choices=["gat", "gat+diff"], help="graph message (stage 2)")
     ap.add_argument("--shift_aux", type=float, default=0.0, help="weight of the emotion-shift auxiliary loss")
     ap.add_argument("--tag", default="", help="suffix of the run folder, e.g. _w5")
@@ -350,7 +361,8 @@ def main() -> None:
     mod0 = mods[0]
     in_dims = {m: x.shape[1] for m, x in feats.items()}
     hp = {k: getattr(a, k) for k in ["hidden", "layers", "dropout", "feat_dropout", "lr", "weight_decay",
-                                       "batch", "epochs", "patience", "target", "msg", "shift_aux"]}
+                                       "batch", "epochs", "patience", "target", "msg", "shift_aux",
+                                       "class_weight"]}
     dialogs = make_dialogues(df, feats, cls, a.approach, a.window)
     n_edges = sum(int(d[et].edge_index.shape[1]) for d in dialogs for et in d.edge_types)
     print(f"{a.approach} {tag_data}: {len(dialogs)} dialogues, {int((df.y >= 0).sum())} targets, classes {cls}, "
