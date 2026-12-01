@@ -561,6 +561,25 @@ dialogues of sessions 1-4, session 5 run once. Nothing is chosen, so it has
 no dev stage. Read against our W2 (71.1) and C5 (66.5) on the same test:
 M3Net_noface − W2, M3Net_noface − C5, M3Net_noface − M3Net_none_noface.
 
+## The leak control and the seed replica: plan (written 2026-12-01, before their runs)
+
+Finding 32 is a reading: the graph beats the BiGRU on our out-of-fold text
+and not on the literature's in-sample text. Two checks, test only (nothing
+is chosen), `cluster/erc_leak.slurm`:
+
+- **Leak control.** The same roberta-large fine-tuning (the session-5 model,
+  trained on sessions 1-4) encodes every utterance, so the training
+  utterances are encoded by a model that saw their labels, as in the
+  literature's files (`--text robertains`). C1, C1_rep, C2, C3, C5, W2 and
+  W2nospk with WavLM layer 17 on test. **The reading holds if W2 − C5 falls
+  from +0.046 to within the noise** (interval including 0); if the graph
+  keeps its lead, the reading is wrong and finding 32 needs another
+  explanation.
+- **Seed replica.** W2 and C5 with the out-of-fold text and seeds 5-9 on
+  test (`W2_rep`, `C5_rep`): is W2 − C5 = +0.046 a property of the models or
+  of seeds 0-4? It holds if W2_rep − C5_rep is also above 0 beyond the
+  floor.
+
 ## Next
 
 - Stage 3 on test: done (above). M3Net: done (above).

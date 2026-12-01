@@ -28,6 +28,10 @@ s<k>.json (epochs, inner-valid wF1; for k = 1-4 also the held session's wF1,
 an out-of-fold probe). --merge writes outputs/erc/feat_robertaft.h5 in the
 table's row order (erc_train.py --text robertaft).
 
+--held 5 --encode_all also writes feat_robertains.h5: every utterance encoded by
+the model fine-tuned on sessions 1-4, so sessions 1-4 are in-sample, as in the
+literature's files (a control for the leak, not a feature to use).
+
 Usage (GPU node; HF_HOME with roberta-large cached, HF_HUB_OFFLINE=1):
     python src/erc_text_finetune.py --held 1        # ... --held 5
     python src/erc_text_finetune.py --merge
@@ -93,6 +97,9 @@ def main() -> None:
     ap.add_argument("--setup", default="six", choices=list(CLASSES))
     ap.add_argument("--held", type=int, choices=[1, 2, 3, 4, 5])
     ap.add_argument("--merge", action="store_true")
+    ap.add_argument("--encode_all", action="store_true",
+                    help="with --held 5: also encode EVERY utterance with that model (in-sample for sessions 1-4, "
+                         "as the literature's COSMIC features) -> feat_robertains.h5")
     ap.add_argument("--model", default="roberta-large")
     ap.add_argument("--epochs", type=int, default=4)
     ap.add_argument("--lr", type=float, default=1e-5)
@@ -171,6 +178,15 @@ def main() -> None:
             best = f
             best_state = {k: v.detach().clone() for k, v in model.state_dict().items()}
     model.load_state_dict(best_state)
+    if a.encode_all:
+        require(a.held == 5, "--encode_all goes with --held 5 (the model fine-tuned on sessions 1-4)")
+        xa, _ = encode(model, tok, df.text.tolist(), device)
+        require(np.isfinite(xa).all(), "finite features")
+        with h5py.File(Path(a.feat_dir) / "feat_robertains.h5", "w") as h:
+            h.create_dataset("x", data=xa.astype(np.float16))
+            h.create_dataset("utt_id", data=np.array(df.utt_id.tolist(), dtype="S"))
+            h.attrs["model"] = "roberta-large fine-tuned on sessions 1-4, every utterance encoded (in-sample for 1-4)"
+        print(f"in-sample features {xa.shape} -> {a.feat_dir}/feat_robertains.h5")
     x, p = encode(model, tok, held.text.tolist(), device)
     info = dict(held=a.held, fit_sessions=fit_sessions, model=a.model, setup=a.setup, lr=a.lr, batch=a.batch,
                 epochs=a.epochs, seed=a.seed, history=hist, chosen=int(np.argmax([h["valid_wF1"] for h in hist]) + 1))

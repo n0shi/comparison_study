@@ -307,8 +307,9 @@ def main() -> None:
     ap.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2, 3, 4])
     ap.add_argument("--utts", default="outputs/erc/iemocap_utterances.csv")
     ap.add_argument("--feat_dir", default="outputs/erc")
-    ap.add_argument("--text", default="e5", choices=["e5", "roberta", "robertaft", "none"],
-                    help="robertaft = erc_text_finetune.py (fine-tuned out of fold by session)")
+    ap.add_argument("--text", default="e5", choices=["e5", "roberta", "robertaft", "robertains", "none"],
+                    help="robertaft = erc_text_finetune.py (fine-tuned out of fold by session); robertains = the "
+                         "same fine-tuning in-sample for sessions 1-4 (the literature's leak, a control)")
     ap.add_argument("--audio", default="wavlm", choices=["wavlm", "wavlmft", "none"],
                     help="wavlmft = erc_audio_finetune.py (fine-tuned out of fold by session)")
     ap.add_argument("--visual", default="none", choices=["none", "face"],
