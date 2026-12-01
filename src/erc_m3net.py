@@ -171,7 +171,8 @@ def seed_everything(seed: int) -> None:
     torch.backends.cudnn.deterministic = True
 
 
-def build(dataset: str, variant: str, device, d_audio: int | None = None, d_visual: int | None = None):
+def build(dataset: str, variant: str, device, d_audio: int | None = None, d_visual: int | None = None,
+          big: bool = False):
     import torch
     from torch import nn
     from model import FocalLoss, Model
@@ -193,6 +194,14 @@ def build(dataset: str, variant: str, device, d_audio: int | None = None, d_visu
                     size = (size[1], size[0])
                 return _orig(edge_index, size=size, **kw)
             mod.propagate = propagate
+
+    if big:
+        # HyperGCN holds one learned weight per hyperedge (1000) and per incidence (5200) of a batch, initialised
+        # to 1: enough for the literature's files (labelled turns only), not for our track, whose dialogues keep
+        # every turn as context (16 dialogues can exceed 1000 hyperedges). Larger vectors of ones; only the
+        # first entries a batch indexes are used, as before.
+        model.graph_model.hyperedge_weight = nn.Parameter(torch.ones(20000))
+        model.graph_model.EW_weight = nn.Parameter(torch.ones(60000))
 
     if variant in ("nogru", "none"):
         class PerUtterance(nn.Module):
@@ -340,7 +349,7 @@ def main() -> None:
           f"test {len(order['test'])}, {epochs} epochs", flush=True)
 
     seed_everything(a.seed)
-    model, loss_fn, opt = build(a.dataset, a.variant, device, d_audio, d_visual)
+    model, loss_fn, opt = build(a.dataset, a.variant, device, d_audio, d_visual, big=a.features == "ours")
     shuffle = a.dataset == "meld"
     hist, best, best_test, best_valid = [], None, None, None
     for e in range(epochs):
