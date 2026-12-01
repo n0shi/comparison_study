@@ -718,3 +718,31 @@ cost for the context models over C1: C5 +0.010 [−0.014, +0.037], W2 +0.012
 
 - Stage 3 on test: done (above). M3Net: done (above).
 - Our IEMOCAP track (plan above); then faces from the videos.
+
+## C0x: the part-1 (EXIST) model on IEMOCAP: plan (written 2026-12-01, before its runs)
+
+Until now this file's C0 is a per-utterance MLP. Part 1's own model, the
+cross-attention fusion behind the EXIST paper (vlm_quad), had not been run on
+IEMOCAP. C0x is that model with IEMOCAP's streams (`src/erc_c0x.py`,
+`src/erc_c0x_inputs.py`, `cluster/erc_c0x*.slurm`):
+
+- **Streams.** Transcript through XLM-R-large (part 1's transcript stream);
+  video through VideoMAE-base, one clip of 16 frames over the utterance, the
+  speaker's half of the frame (part 1's video stream); audio as WavLM-large
+  layer-17 tokens (at most 64, about 5 per second), the one added stream.
+  Part 1's VLM-description and physiology streams do not exist here.
+- **Recipe.** Part 1's quad run for task 3.1, unchanged (fusion 512, 1 layer,
+  8 heads, layer-wise lr decay, 2 frozen epochs, text layers 0-17 and video
+  layers 0-5 frozen afterwards, EMA, soft-label loss with smoothing, Dirichlet
+  perturbation and class weights, early stopping on the validation loss and
+  the epoch with the lowest validation loss). Soft labels: the annotators'
+  votes over the six classes. Its blocks are imported from the part-1 code.
+- **Runs.** Three variants, nothing chosen between them: t a v, t a, and t v
+  (part 1's streams that exist here). Each trains on sessions 1-4 (10 % of
+  the dialogues for validation, drawn with the seed) and predicts session 5
+  once, seeds 0-4.
+- **Reading.** C0x sees one utterance, so it is read against the no-context
+  models on the same test utterances: C1 tuned (62.5) and the MLP C0; then
+  against the context models (C5 68.9, W2 69.2), which it is not expected to
+  reach. Questions: does part 1's fusion beat our per-utterance network on the
+  same inputs, and what does the video stream add (t a v − t a)?
