@@ -74,8 +74,9 @@ def merge(a) -> None:
         with h5py.File(p, "r") as h:
             for u, x in zip((s.decode() for s in h["utt_id"][:]), h["x"][:]):
                 parts[u] = x
-    require(set(parts) == set(df.utt_id), "the five sessions cover the table exactly",
-            missing=len(set(df.utt_id) - set(parts)), extra=len(set(parts) - set(df.utt_id)))
+    missing, extra = sorted(set(df.utt_id) - set(parts)), sorted(set(parts) - set(df.utt_id))
+    require(not missing and not extra, "the five sessions cover the table exactly",
+            found=dict(missing=(len(missing), missing[:3]), extra=(len(extra), extra[:3])))
     x = np.stack([parts[u] for u in df.utt_id])
     out = Path(a.feat_dir) / "feat_robertaft.h5"
     with h5py.File(out, "w") as h:
