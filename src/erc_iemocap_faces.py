@@ -17,7 +17,10 @@ Which half shows which actor is decided per dialogue from the data: the
 speaker's mouth moves more. d = mean(mouth_L − mouth_R | female speaks) −
 mean(mouth_L − mouth_R | male speaks); d > 0 means the female actor is on the
 left. The script reports d and the share of utterances whose speaker half
-moved more, per dialogue, so a doubtful dialogue is visible.
+moved more, per dialogue. On the release this rule agrees, on all 149
+dialogues where it can be measured, with the naming: the actor named in the
+dialogue id (who wears the MoCap markers) is on the left; --merge uses that
+naming rule where the mouth motion could not be measured.
 
 Output per session: outputs/erc/faces/s<k>.h5 (utt_id; spk / lst = speaker's
 and listener's half: emb, prob, det = share of frames with a face, mouth) and
@@ -187,16 +190,30 @@ def run_session(a) -> None:
 
 def merge(a) -> None:
     df = pd.read_csv(a.utts, keep_default_na=False)
-    parts, lay = {}, []
+    lay = pd.concat([pd.read_csv(Path(a.out_dir) / f"s{k}_layout.csv") for k in range(1, 6)])
+    # The mouth rule agrees with the release's naming on every dialogue it could measure: the actor
+    # named in the dialogue id (Ses01F_... = the female actor, who wears the MoCap markers) is on the
+    # left. Where the mouth motion could not be measured (d is NaN), that rule decides instead.
+    named_left_f = lay.dialog.str[5] == "F"
+    measured = lay.d.notna()
+    require(bool((lay.female_left[measured] == named_left_f[measured]).all()),
+            "the mouth rule agrees with the naming rule wherever it was measured",
+            found=lay[measured & (lay.female_left != named_left_f)].dialog.tolist())
+    swap = set(lay[~measured & (lay.female_left != named_left_f)].dialog)
+    print(f"layout: mouth rule = naming rule on {int(measured.sum())} dialogues; "
+          f"unmeasured, set by the naming rule (speaker / listener swapped): {sorted(swap)}")
+    parts = {}
     for k in range(1, 6):
         p = Path(a.out_dir) / f"s{k}.h5"
         require(p.is_file(), f"{p} exists (run --session {k} first)")
         with h5py.File(p, "r") as h:
             ids = [s.decode() for s in h["utt_id"][:]]
-            x = np.concatenate([h["emb_spk"][:], h["emb_lst"][:], h["prob_spk"][:], h["prob_lst"][:],
-                                h["det_spk"][:][:, None], h["det_lst"][:][:, None]], 1)
-            parts.update(zip(ids, x))
-        lay.append(pd.read_csv(Path(a.out_dir) / f"s{k}_layout.csv"))
+            spk = [h["emb_spk"][:], h["prob_spk"][:], h["det_spk"][:][:, None]]
+            lst = [h["emb_lst"][:], h["prob_lst"][:], h["det_lst"][:][:, None]]
+        flip = np.array([u.rsplit("_", 1)[0] in swap for u in ids])[:, None]
+        spk, lst = [np.where(flip, b, a_) for a_, b in zip(spk, lst)], [np.where(flip, a_, b) for a_, b in zip(spk, lst)]
+        x = np.concatenate([spk[0], lst[0], spk[1], lst[1], spk[2], lst[2]], 1)
+        parts.update(zip(ids, x))
     missing = sorted(set(df.utt_id) - set(parts))
     require(not missing, "every utterance has face features", found=(len(missing), missing[:3]))
     x = np.stack([parts[u] for u in df.utt_id])
@@ -205,7 +222,6 @@ def merge(a) -> None:
         h.create_dataset("x", data=x.astype(np.float16))
         h.create_dataset("utt_id", data=np.array(df.utt_id.tolist(), dtype="S"))
         h.attrs["model"] = f"YuNet + {VIT}: [emb_spk, emb_lst, prob_spk, prob_lst, det_spk, det_lst]"
-    lay = pd.concat(lay)
     print(f"{x.shape} -> {out}")
     print(f"layout: female left in {int(lay.female_left.sum())} of {len(lay)} dialogues; agree median "
           f"{lay.agree.median():.2f}, min {lay.agree.min():.2f}; d < 0.2 in {int((lay.d.abs() < 0.2).sum())}")
