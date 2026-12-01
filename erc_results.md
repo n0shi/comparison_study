@@ -153,9 +153,78 @@ How the v2 configuration is chosen:
 - Otherwise v1's setting stays.
 - The chosen v2 runs once on test, and v1 remains the main result.
 
+## Stage 1: results (valid, 2026-12-01)
+
+Weighted F1 of the seed ensembles (IEMOCAP / MELD):
+
+| | C1 | C5 | W2 |
+|---|---|---|---|
+| text only (_mt) | 0.546 / 0.629 | 0.614 / 0.652 | 0.643 / 0.662 |
+| text + audio (_mta) | 0.588 / 0.642 | 0.677 / 0.652 | 0.689 / 0.660 |
+| text + audio + visual (v1) | 0.596 / 0.631 | 0.671 / 0.645 | 0.679 / 0.657 |
+
+| W2 window | 1 | 2 | 5 | 10 (v1) | 20 | all (C3) | C2 (random) |
+|---|---|---|---|---|---|---|---|
+| IEMOCAP | 0.648 | 0.667 | 0.669 | 0.679 | 0.683 | 0.675 | 0.647 |
+| MELD | 0.645 | 0.650 | 0.657 | 0.657 | 0.652 | 0.653 | 0.643 |
+
+IEMOCAP, hard → soft labels (wF1; CE against the soft labels):
+C1 0.596 → 0.637 (1.73 → 1.14), C5 0.671 → 0.716 (1.43 → 0.92),
+C3 0.675 → 0.700 (1.24 → 0.92), W2 0.679 → 0.700 (1.26 → 0.94).
+
+11. **Audio adds 4–6 points on IEMOCAP; visual adds nothing**, on either
+    dataset. MELD is a text dataset for these features.
+12. **The graph's gain over C1 does not grow with the modalities** (IEMOCAP
+    W2 − C1: +0.097 text only, +0.101 text + audio, +0.083 all three). The
+    cross-modal edges carry no information that the head does not already
+    get by concatenation.
+13. **IEMOCAP needs a long window** (rising up to 10–20); a window of 1 is no
+    better than random edges. MELD is flat from 5 on.
+14. **Soft labels help every approach**, the BiGRU most (+0.045) and the graphs
+    least (+0.021 to +0.025). It is a training effect, not a graph effect.
+    MELD has no soft labels, so the v2 rule does not cover it: v1 stays.
+15. **Combining the BiGRU and a graph adds nothing**: on IEMOCAP valid C5+W2
+    is 0.676, C5+C2 0.669, against W2 0.679 alone.
+
+## Stage 2: can the graph learn emotion shifts? (valid, 2026-12-01)
+
+`cluster/erc_stage2.slurm`: `_aux` = an auxiliary head predicting whether the
+speaker's emotion changed (the idea of GraphSmile's sentiment dynamics);
+`_diff` = an EdgeConv message of [x_i, x_j − x_i] next to GATv2 (a "what
+differs from me" signal, the idea of the high-frequency filters of M3Net /
+GS-MCC). The controls get the same options.
+
+| wF1 (IEMOCAP / MELD) | plain | _aux | _diff | _diffaux |
+|---|---|---|---|---|
+| W2 | 0.679 / 0.657 | 0.679 / 0.651 | 0.667 / 0.652 | 0.668 / 0.653 |
+| C2 | 0.647 / 0.643 | 0.649 / 0.652 | 0.657 / 0.646 | 0.641 / 0.647 |
+| C5 | 0.671 / 0.645 | 0.677 / 0.647 | | |
+| C1 | 0.596 / 0.631 | 0.599 / 0.635 | | |
+
+On the shift subset (the speaker's label changed; `src/erc_analysis.py`):
+W2_aux − W2 = −0.033 * on IEMOCAP and −0.010 on MELD; W2_diff − W2 = −0.039 *
+on IEMOCAP and −0.019 * on MELD.
+
+16. **Neither mechanism helps, and on the shifts both make the graph worse.**
+    Overall they are within the noise; on the utterances they were built for,
+    W2 loses 2–4 points. With these features the graph models the mood of the
+    dialogue; an explicit shift signal does not teach it to detect changes.
+    This is the gap that the recent literature (M3Net, GS-MCC, GraphSmile)
+    targets, and in this network it is not closed by their two simplest ideas.
+
+## Data check: the official IEMOCAP release (2026-12-01)
+
+The official release (md5 as published) gives a table identical to the
+Kaggle copy's in every field (10039 utterances: text, times, labels, soft
+labels, VAD). The Kaggle copy lacked most videos (28 of 151 dialogue avi
+files). The literature's files label 53 utterances `hap` that the release
+marks `xxx` (no majority), hence 7433 against our 7380.
+
 ## Next
 
-- Our own IEMOCAP features (e5, WavLM) with leave-one-session-out. This
-  protocol has more dialogues for each estimate.
-- M3Net / GraphSmile's own code with the C0 and C2 controls, to see whether the
+- Stage 3: the literature's features with our WavLM audio in place of
+  openSMILE (`--lit_audio wavlm`, layer 17 from the probe on sessions 1-4).
+- M3Net's own code with the C0 and C2 controls, to see whether the
   remaining 4–5 points on IEMOCAP survive random edges.
+- Our own IEMOCAP track on the official release: leave-one-session-out, text
+  fine-tuned within each fold, WavLM, faces from the videos.
