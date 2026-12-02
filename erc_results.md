@@ -901,7 +901,7 @@ share (lift −0.003 to +0.004). The same speaker's neighbours share the label i
 56. **A graph costs seconds per run**: the comparison with the BiGRU is not about
     compute (9.8 s against 9.6 s), and the features, not the graph, set the bill.
 
-## Search with the loss as a setting: rules (written 2026-12-03, before its runs)
+## Search with the loss as a setting: rules (written 2026-12-02, before its runs)
 
 The leading ERC models differ more in their losses than in their graphs (MultiEMO:
 CE + a sample-weighted focal contrastive term; M3Net: class-weighted CE; others:
@@ -922,3 +922,62 @@ same search (`src/erc_search.py`, `cluster/erc_search.slurm`), on both tracks:
 - Test once: the chosen trial with seeds 0-9 (`<A>_stuned`), read with the
   per-approach seed floors: W2 against C1, C2, C3, C5; each EXIST design against
   W2 and C5. The earlier tuned results (`_tuned`) stay reported.
+
+## Search with the loss as a setting: results (2026-12-02)
+
+Jobs 196672 (IEMOCAP) and 196673 (MELD), 11 approaches each, no failures. MELD:
+WavLM layer 16 (chosen on dev, `src/erc_meld_layer.py`). Chosen trial (dev
+weighted F1 of the 3-seed ensemble, loss), then test with 10 seeds and the
+per-approach seed floor:
+
+| | IEMOCAP: trial, loss | dev | test (floor) | MELD: trial, loss | dev | test (floor) |
+|---|---|---|---|---|---|---|
+| C1 | 0, ce | 58.8 | 62.5 (0.1) | 4, ce_swfc | 63.3 | 64.5 (0.0) |
+| C2 | 9, ce_swfc | 62.9 | 65.5 (1.3) | 4, ce_swfc | 64.0 | 64.9 (0.3) |
+| C3 | 11, focal | 64.4 | 68.0 (0.1) | 4, ce_swfc | 65.8 | 64.6 (0.6) |
+| C5 | 9, ce_swfc | 63.9 | 68.9 (0.1) | 3, ce_swfc | 66.2 | 65.0 (0.1) |
+| W2 | 3, ce_swfc (window 5) | 65.6 | 69.5 (0.9) | 4, ce_swfc (window 10) | 65.6 | 64.9 (0.6) |
+| W1 | 6, ce | 59.2 | 62.3 (0.1) | 12, ce | 63.5 | 64.5 (0.3) |
+| W4 | 3, ce_swfc (k 5, tau 0.05) | 63.8 | 67.0 (0.6) | 4, ce_swfc (k 10, tau 0.1) | 65.8 | 64.6 (0.4) |
+| W5 | 6, ce (block 3) | 63.7 | 68.1 (0.6) | 4, ce_swfc (block 5) | 64.6 | 65.1 (0.2) |
+| B1 | 11, focal (k 10) | 64.9 | **70.2** (0.5) | 4, ce_swfc (k 5) | 66.6 | 64.6 (0.5) |
+| B1N | 11, focal (k 10) | 65.1 | 69.4 (0.7) | 2, ce (k 3) | 66.2 | 64.2 (0.4) |
+| B4 | 9, ce_swfc (32 themes) | 64.5 | 68.3 (0.8) | 4, ce_swfc (16 themes) | 66.6 | **65.2** (0.4) |
+
+Differences on test (dialogue bootstrap, all seeds; "counts" = interval excludes 0
+and above both floors):
+
+| difference | IEMOCAP | MELD |
+|---|---|---|
+| W2 − C1 | **+0.070, counts** | +0.004 [−0.006, +0.014] |
+| W2 − C2 | **+0.040, counts** | +0.001 |
+| W2 − C3 | +0.015 [−0.021, +0.047] | +0.003 |
+| W2 − C5 | +0.006 [−0.015, +0.029] | −0.000 |
+| W1 − C1 | −0.002 | −0.000 |
+| W4 − W2 | **−0.025, counts** | −0.004 |
+| W5 − W2 | −0.014 [−0.037, +0.008] | +0.001 |
+| B1 − W2 | +0.008 [−0.014, +0.031] | −0.003 |
+| B1N − W2 | −0.001 | −0.008 [−0.018, +0.001] |
+| B4 − W2 | −0.012 | +0.003 |
+| B1 − C5 | +0.014 [−0.010, +0.042] | −0.003 |
+| B4 − C5 | −0.006 | +0.003 |
+
+57. **The same search for everyone changes no conclusion on IEMOCAP.** W2 69.5 is
+    level with the BiGRU 68.9 (+0.6, interval includes 0), clearly above no edges
+    (+7.0) and random edges (+4.0). Of EXIST's designs only the learned edges (W4)
+    differ reliably, and they are worse (−2.5). B1 (neighbours from other
+    dialogues with their labels) is the best number, 70.2, but +0.8 over W2 is
+    inside the noise.
+58. **On MELD context adds nothing**: every approach lies between 64.2 and 65.2,
+    no edges included (64.5), and no difference counts. MELD's dialogues are short
+    and its emotions follow the words more than the turn before; with a text
+    encoder fine-tuned per utterance the context has little left to add (MultiEMO
+    reports text alone 61.2, the full model 66.7; we are at 64.5 without context).
+59. **The loss matters, but not one loss for all.** The CE + SWFC combination
+    (MultiEMO's) is chosen for 6 of 11 approaches on IEMOCAP and 9 of 11 on MELD,
+    focal for 3 on IEMOCAP, class weights never. The choice comes with other
+    settings (trials 3, 4, 9 share the grid draws), so the search does not isolate
+    the loss; it does show the comparisons hold whichever loss each model picks.
+60. Our best numbers with raw data only: IEMOCAP 70.2 (B1) / 69.5 (W2), MELD 65.2
+    (B4) / 65.0 (C5). MultiEMO reports 72.8 / 66.7 on a protocol that picks the
+    epoch on test; on MELD we are 1.5 points below it.
