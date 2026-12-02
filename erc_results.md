@@ -839,3 +839,64 @@ matter".
 5-seed ensemble beats W2 (seeds 0-4, same trial) with a dialogue-bootstrap
 interval excluding 0 (W1: beats C1). Promising approaches get the 10-trial tuning
 on dev and 10 seeds on test; the others are reported with 5 seeds.
+
+## EXIST's graphs on the dialogues: results (2026-12-02)
+
+Our IEMOCAP track, W2's tuned trial t3, seeds 0-4 (`_x5`). Weighted F1 of the
+5-seed ensembles; differences with the dialogue bootstrap.
+
+| | W1 | W4 | W5 | B1 | B1N | B4 | W2 (t3) | C1 (t3) |
+|---|---|---|---|---|---|---|---|---|
+| dev (sessions 1-4, out of fold) | 58.0 | 63.3 | 63.0 | 64.2 | 64.3 | 63.8 | 64.0 | 59.4 |
+| test (session 5) | 62.0 | 67.6 | 68.3 | 69.0 | 69.4 | 69.7 | 68.9 | 62.7 |
+
+Dev, against the rule's references: W1 − C1 −0.014 \*; W4 − W2 −0.007
+[−0.018, +0.003]; W5 − W2 −0.010 [−0.020, +0.000]; B1 − W2 +0.001; B1N − W2
++0.003; B4 − W2 −0.002; B1 − B1N −0.002. **No approach is promising by the rule**,
+so none gets its own tuning; they stay at 5 seeds.
+
+Test, against the tuned 10-seed runs: W1 − C1 −0.005; W4 − W2 −0.016
+[−0.032, +0.001]; W5 − W2 −0.009; B1 − W2 −0.002; B1N − W2 +0.002; B4 − W2
++0.005 [−0.009, +0.018]; W4 − C5 −0.013, W5 − C5 −0.006, B1 − C5 +0.001 (all
+intervals include 0).
+
+53. **None of EXIST's other designs beats the plain dialogue window (W2)**, on dev
+    or on test: learned edges (W4) and the hypergraph (W5) are a point below,
+    links to other dialogues (B1, B1N, B4) are level with it, and the neighbours'
+    labels add nothing (B1 − B1N ≈ 0), as in EXIST. A graph between one
+    utterance's modalities (W1) is below the network without edges, as W1 was
+    in EXIST.
+
+## What the models cost and what W2 looks at (2026-12-02, `src/erc_explain.py`)
+
+Cost per training run (one seed, sessions 1-4, H200; `outputs/erc/explain/cost.csv`):
+C1 2.4 s, C2 7.6 s, C3 10.2 s, C5 9.6 s, W2 9.8 s, W1 4.0 s, W4 10.0 s, W5 9.2 s,
+B1 13.1 s, B1N 10.3 s, B4 12.6 s; parameters 1.0-9.5 M; peak GPU memory 0.16-0.6
+GB (C3 1.7 GB); inference 0.15-0.84 ms per dialogue. The features dominate the
+cost: the out-of-fold text fine-tuning and WavLM take hours, a C0x run 8-20
+minutes, a graph run seconds.
+
+Where W2 changes C1's prediction (test, ensembles of the tuned runs): utterances of
+at most 3 words 56.6 -> 66.9 % accuracy (51 fixed, 17 broken), 4-10 words 61.4 ->
+69.9, more than 10 words 67.4 -> 71.1; no emotion shift 64.8 -> 73.9 (141 fixed,
+37 broken), shift 57.1 -> 58.1 (30 fixed, 26 broken). The confusion matrices
+(`confusion_*.csv`) show the gain in exc / neu / fru; hap stays mistaken for exc.
+
+W2's edges removed at inference (weights unchanged): self_past −2.8, self_fut
+−2.3, other_fut −2.1, other_past −1.5, the future (self_fut, other_fut) −3.2, the
+other speaker −2.3, `same` (text <-> audio) −0.3, all context −10.9 (68.9 -> 58.0).
+
+W2's GATv2 attention is close to uniform: about 0.2 for every neighbour of a
+relation (about five per relation), with no decay over the distance, and the
+attention-weighted share of neighbours with the target's label equals their plain
+share (lift −0.003 to +0.004). The same speaker's neighbours share the label in
+70 % of cases, the other speaker's in 45 %.
+
+54. **The graph's gain comes from averaging the dialogue by relation type, not from
+    choosing neighbours**: attention does not single out the neighbours that share
+    the emotion, and each relation type carries part of the gain (1.5-2.8 points),
+    the future as much as the past. That is what a BiGRU's state also holds.
+55. **Context fixes short utterances most** (+10 points on "Yeah."-like turns) and
+    the turns where the emotion persists; on shifts W2 fixes as many as it breaks.
+56. **A graph costs seconds per run**: the comparison with the BiGRU is not about
+    compute (9.8 s against 9.6 s), and the features, not the graph, set the bill.
