@@ -50,7 +50,8 @@ from sklearn.metrics import f1_score
 
 from common import require, setup_stdout
 
-CLASSES = {"six": ["neu", "hap", "sad", "ang", "exc", "fru"], "four": ["neu", "hap", "sad", "ang"]}
+CLASSES = {"six": ["neu", "hap", "sad", "ang", "exc", "fru"], "four": ["neu", "hap", "sad", "ang"],
+           "seven": ["neutral", "joy", "surprise", "anger", "sadness", "disgust", "fear"]}   # MELD
 LF = chr(10)
 
 
@@ -72,9 +73,9 @@ def encode(model, tok, texts, device, bs=64, max_len=128):
 def merge(a) -> None:
     df = pd.read_csv(a.utts, keep_default_na=False)
     parts = {}
-    for k in range(1, 6):
+    for k in a.merge_tags:
         p = Path(a.out_dir) / f"feat_s{k}.h5"
-        require(p.is_file(), f"{p} exists (run --held {k} first)")
+        require(p.is_file(), f"{p} exists (run --held {k} / --tag {k} first)")
         with h5py.File(p, "r") as h:
             for u, x in zip((s.decode() for s in h["utt_id"][:]), h["x"][:]):
                 parts[u] = x
@@ -107,10 +108,19 @@ def main() -> None:
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out_dir", default="outputs/erc/ft_roberta")
     ap.add_argument("--feat_dir", default="outputs/erc")
+    ap.add_argument("--fit_sessions", type=int, nargs="+", default=None,
+                    help="MELD: the sessions to fine-tune on (default: 1-4 without --held)")
+    ap.add_argument("--encode_sessions", type=int, nargs="+", default=None,
+                    help="MELD: the sessions to encode (default: --held)")
+    ap.add_argument("--tag", default=None, help="name of the output part, feat_s<tag>.h5 (default: --held)")
+    ap.add_argument("--no_score", type=int, nargs="+", default=[5],
+                    help="sessions whose labels are never read here (the test set: 5 on IEMOCAP, 7 on MELD)")
+    ap.add_argument("--merge_tags", nargs="+", default=["1", "2", "3", "4", "5"])
     a = ap.parse_args()
     if a.merge:
         return merge(a)
-    require(a.held is not None, "--held or --merge")
+    require(a.held is not None or (a.fit_sessions and a.encode_sessions and a.tag),
+            "--held, or --fit_sessions / --encode_sessions / --tag, or --merge")
 
     import torch
     from torch import nn
@@ -123,14 +133,18 @@ def main() -> None:
     cls = CLASSES[a.setup]
     df = pd.read_csv(a.utts, keep_default_na=False)
     df["y"] = df[a.setup].map({c: i for i, c in enumerate(cls)}).fillna(-1).astype(int)
-    fit_sessions = [s for s in (1, 2, 3, 4) if s != a.held]
+    fit_sessions = a.fit_sessions or [s for s in (1, 2, 3, 4) if s != a.held]
+    enc_sessions = a.encode_sessions or [a.held]
+    tag = a.tag or str(a.held)
+    require(not set(fit_sessions) & set(enc_sessions), "no session is both fitted and encoded",
+            found=(fit_sessions, enc_sessions))
     pool = df[df.session.isin(fit_sessions)]
     dialogs = pool.dialog.unique()
     val_d = set(rng.permutation(dialogs)[:max(2, int(round(0.1 * len(dialogs))))])
     tr = pool[~pool.dialog.isin(val_d) & (pool.y >= 0)]
     va = pool[pool.dialog.isin(val_d) & (pool.y >= 0)]
-    held = df[df.session == a.held]
-    print(f"held session {a.held}: fine-tune on sessions {fit_sessions} ({len(tr)} utterances, "
+    held = df[df.session.isin(enc_sessions)]
+    print(f"part {tag}: fine-tune on sessions {fit_sessions} ({len(tr)} utterances, "
           f"{len(va)} for the epoch, {len(val_d)} dialogues), encode {len(held)} utterances", flush=True)
 
     tok = AutoTokenizer.from_pretrained(a.model)
@@ -188,20 +202,21 @@ def main() -> None:
             h.attrs["model"] = "roberta-large fine-tuned on sessions 1-4, every utterance encoded (in-sample for 1-4)"
         print(f"in-sample features {xa.shape} -> {a.feat_dir}/feat_robertains.h5")
     x, p = encode(model, tok, held.text.tolist(), device)
-    info = dict(held=a.held, fit_sessions=fit_sessions, model=a.model, setup=a.setup, lr=a.lr, batch=a.batch,
-                epochs=a.epochs, seed=a.seed, history=hist, chosen=int(np.argmax([h["valid_wF1"] for h in hist]) + 1))
-    if a.held != 5:   # session 5 is the test set: its labels are not read here
-        lab = held.y.to_numpy() >= 0
-        info["held_wF1"] = float(f1_score(held.y[lab], p[lab].argmax(1), average="weighted"))
-        print(f"held session {a.held}: classifier wF1 {info['held_wF1']:.4f} (out of fold)")
+    info = dict(held=a.held, fit_sessions=fit_sessions, encode_sessions=enc_sessions, model=a.model, setup=a.setup,
+                lr=a.lr, batch=a.batch, epochs=a.epochs, seed=a.seed, history=hist,
+                chosen=int(np.argmax([h["valid_wF1"] for h in hist]) + 1))
+    scored = ~held.session.isin(a.no_score).to_numpy() & (held.y.to_numpy() >= 0)   # never the test set's labels
+    if scored.any():
+        info["held_wF1"] = float(f1_score(held.y[scored], p[scored].argmax(1), average="weighted"))
+        print(f"part {tag}: classifier wF1 {info['held_wF1']:.4f} on the encoded, non-test utterances (out of fold)")
     out = Path(a.out_dir)
     out.mkdir(parents=True, exist_ok=True)
     require(np.isfinite(x).all(), "finite features")
-    with h5py.File(out / f"feat_s{a.held}.h5", "w") as h:
+    with h5py.File(out / f"feat_s{tag}.h5", "w") as h:
         h.create_dataset("x", data=x.astype(np.float16))
         h.create_dataset("utt_id", data=np.array(held.utt_id.tolist(), dtype="S"))
-    (out / f"s{a.held}.json").write_text(json.dumps(info, indent=1) + LF, encoding="utf-8")
-    print(f"-> {out}/feat_s{a.held}.h5 {x.shape}")
+    (out / f"s{tag}.json").write_text(json.dumps(info, indent=1) + LF, encoding="utf-8")
+    print(f"-> {out}/feat_s{tag}.h5 {x.shape}")
 
 
 if __name__ == "__main__":
