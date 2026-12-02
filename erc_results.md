@@ -974,8 +974,8 @@ and above both floors):
     encoder fine-tuned per utterance the context has little left to add (MultiEMO
     reports text alone 61.2, the full model 66.7; we are at 64.5 without context).
 59. **The loss matters, but not one loss for all.** The CE + SWFC combination
-    (MultiEMO's) is chosen for 6 of 11 approaches on IEMOCAP and 9 of 11 on MELD,
-    focal for 3 on IEMOCAP, class weights never. The choice comes with other
+    (MultiEMO's) is chosen for 5 of 11 approaches on IEMOCAP and 9 of 11 on MELD,
+    focal for 3 and plain CE for 3 on IEMOCAP, class weights never. The choice comes with other
     settings (trials 3, 4, 9 share the grid draws), so the search does not isolate
     the loss; it does show the comparisons hold whichever loss each model picks.
 60. Our best numbers with raw data only: IEMOCAP 70.2 (B1) / 69.5 (W2), MELD 65.2
