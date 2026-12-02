@@ -187,7 +187,7 @@ def attention(a, df, cls, out: Path) -> None:
                     src, rel, dst = et
                     if rel == "same" or b[et].edge_index.shape[1] == 0:
                         continue
-                    gat = conv.convs["__".join(et)].gat
+                    gat = conv.convs[et].gat
                     _, (ei, alpha) = gat(h[src], b[et].edge_index, edge_attr=b[et].edge_attr,
                                          return_attention_weights=True)
                     alpha = alpha.mean(1).numpy()
