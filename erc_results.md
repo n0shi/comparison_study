@@ -801,3 +801,41 @@ counts; W2 − C5 −0.010 [−0.022, +0.004]; C5 − C1 +0.085 counts.
 52. **The graph still does not beat the BiGRU** (−1.0, inside W2's floor of
     1.0): with a third input (after the literature's files and our features)
     the ranking is the same.
+
+## EXIST's graphs on the dialogues: plan (written 2026-12-02, before their runs)
+
+The user's rule from now on: every ERC run uses only features built from the raw
+releases (our track); the literature's files are not used for new runs. MELD's
+raw release is being downloaded for its own track.
+
+EXIST's remaining approaches, moved to the dialogue (`src/erc_graphs.py`,
+`src/erc_neighbors.py`, `src/erc_c4.py`, `cluster/erc_exist_graphs.slurm`):
+
+| EXIST | in the dialogue |
+|---|---|
+| W1 modalities as nodes | only `same` (t_i <-> a_i), no context: a graph between one utterance's modalities |
+| W4 learned edges | `same` + each node's top-10 most similar nodes of the dialogue under a learned cosine (softmax, temperature 0.1), trained with the task |
+| W5 hypergraph | `same` + hyperedge nodes: one per speaker (all their turns) and one per block of 5 turns; member -> hyperedge mean, hyperedge -> member messages |
+| B1 / B1N kNN links | W2 + 5 nearest labelled training utterances of other dialogues per turn, with / without their labels |
+| B4 themes | W2 + the turn's theme node: k-means (16) over the training utterances, with the cluster's label distribution |
+| C4 kNN vote | no network: similarity-weighted soft labels of the k nearest training utterances, k and the prior weight chosen on dev |
+
+W6 has no natural dialogue counterpart and is left out unless decided otherwise.
+B3 (learned neighbour choice) follows if B1 is promising.
+
+**Settings.** W2's tuned trial t3 for every approach (no tuning of their own at
+this stage); k = 5 and 16 themes as EXIST's tuning chose. Dev (leave one session
+out on sessions 1-4) and test (session 5, once), seeds 0-4; W2 and C1 also run on
+dev with seeds 0-4 as references. Each run logs its parameters, training seconds,
+peak GPU memory and inference time per dialogue.
+
+**Reading.** On test, against C1, C2, W2 and C5 (the tuned runs) on the same
+utterances, dialogue bootstrap. W1 answers "does a graph between modalities help"
+(against C1); W4, W5 "does a learned or higher-order structure beat W2"; B1 / B1N
+/ B4 "do links to other dialogues add to W2"; B1 − B1N "do the neighbours' labels
+matter".
+
+**Rule for "promising" (decided now).** An approach is promising if on dev its
+5-seed ensemble beats W2 (seeds 0-4, same trial) with a dialogue-bootstrap
+interval excluding 0 (W1: beats C1). Promising approaches get the 10-trial tuning
+on dev and 10 seeds on test; the others are reported with 5 seeds.

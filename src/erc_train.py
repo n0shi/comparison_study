@@ -87,13 +87,18 @@ def load_feat(path: Path, ids: np.ndarray, layer: int | None = None, by_id: bool
     return x.astype(np.float32)
 
 
-def make_dialogues(df: pd.DataFrame, feats: dict, cls: list[str], approach: str, window: int) -> list:
-    """df: utt_id, dialog, turn, speaker, y (class index, -1 = context only), soft (JSON), split, session."""
+def make_dialogues(df: pd.DataFrame, feats: dict, cls: list[str], approach: str, window: int,
+                   nbr: dict | None = None, only: set | None = None) -> list:
+    """df: utt_id, dialog, turn, speaker, y (class index, -1 = context only), soft (JSON), split, session.
+    nbr (B1 / B1N / B4, erc_neighbors.py): per table row, "idx" (N, k) neighbour rows, "sim" (N, k)
+    and "x" (N, F) neighbour node features; or "theme" (N,) and "theme_x" (C, F). only: dialogue ids."""
     import torch
     from torch_geometric.data import HeteroData
     mods = list(feats)
     out = []
     for dialog, g in df.groupby("dialog", sort=True):
+        if only is not None and dialog not in only:
+            continue
         g = g.sort_values("turn")
         rows = g.index.to_numpy()
         spk_codes = pd.factorize(g.speaker)[0]
@@ -117,18 +122,45 @@ def make_dialogues(df: pd.DataFrame, feats: dict, cls: list[str], approach: str,
         for et, (ei, at) in eg.build(spk_codes, approach, mods, window, str(dialog)).items():
             d[et].edge_index = torch.from_numpy(ei)
             d[et].edge_attr = torch.from_numpy(at)
+        n = len(rows)
+        if approach == "W5":                          # hyperedge nodes: features are computed in the model
+            for h, mem in eg.hyperedges(spk_codes).items():
+                d[h].num_nodes = int(mem[1].max()) + 1
+                for m in mods:
+                    d[h, "hyper", m].edge_index = torch.from_numpy(mem[[1, 0]].copy())
+                    d[h, "hyper", m].edge_attr = torch.zeros(mem.shape[1], 1)
+        if approach in ("B1", "B1N"):                 # k neighbour nodes per turn
+            k = nbr["idx"].shape[1]
+            d["nb"].x = torch.from_numpy(nbr["x"][nbr["idx"][rows].reshape(-1)])
+            dst = np.repeat(np.arange(n), k)
+            for m in mods:
+                d["nb", "nbr", m].edge_index = torch.from_numpy(np.stack([np.arange(n * k), dst]).astype(np.int64))
+                d["nb", "nbr", m].edge_attr = torch.from_numpy(1.0 - nbr["sim"][rows].reshape(-1, 1))
+        if approach == "B4":                          # one node per theme present in the dialogue
+            th = nbr["theme"][rows]
+            uniq, local = np.unique(th, return_inverse=True)
+            d["th"].x = torch.from_numpy(nbr["theme_x"][uniq])
+            for m in mods:
+                d["th", "theme", m].edge_index = torch.from_numpy(np.stack([local, np.arange(n)]).astype(np.int64))
+                d["th", "theme", m].edge_attr = torch.zeros(n, 1)
         d.dialog, d.session, d.split = str(dialog), int(g.session.iloc[0]), str(g.split.iloc[0])
         out.append(d)
     return out
 
 
 # ------------------------------------------------------------------ model
-def make_model(in_dims: dict, n_out: int, hp: dict, approach: str):
+W4_K, W4_TAU = 10, 0.1     # W4: neighbours kept per node, softmax temperature of the learned similarity
+
+
+def make_model(in_dims: dict, n_out: int, hp: dict, approach: str, aux_dims: dict | None = None):
+    """in_dims: the modalities (readout); aux_dims: input sizes of aux node types with features (nb, th)."""
     import torch
     import torch.nn as nn
     from torch_geometric.nn import GATv2Conv, HeteroConv, MessagePassing
 
     mods = list(in_dims)
+    aux_dims = aux_dims or {}
+    hyper = [a for a in eg.aux_types(approach) if a not in aux_dims]     # W5: computed from members
     ets = eg.edge_types(approach, mods)
     d = hp["hidden"]
     n_layers = 0 if approach in ("C0", "C5") else hp["layers"]
@@ -162,6 +194,11 @@ def make_model(in_dims: dict, n_out: int, hp: dict, approach: str):
             self.inp = nn.ModuleDict({m: nn.Linear(n, d) for m, n in in_dims.items()})
             self.spk = nn.Embedding(MAX_SPK, d)
             self.norm_in = nn.ModuleDict({m: nn.LayerNorm(d) for m in mods})
+            self.inp_aux = nn.ModuleDict({a: nn.Linear(n, d) for a, n in aux_dims.items()})
+            self.norm_aux = nn.ModuleDict({a: nn.LayerNorm(d) for a in aux_dims})
+            if approach == "W4":                     # learned edges: query and value maps per layer and modality
+                self.w4_q = nn.ModuleList([nn.ModuleDict({m: nn.Linear(d, d) for m in mods}) for _ in range(n_layers)])
+                self.w4_v = nn.ModuleList([nn.ModuleDict({m: nn.Linear(d, d) for m in mods}) for _ in range(n_layers)])
             self.convs = nn.ModuleList([
                 HeteroConv({et: RelConv() for et in ets}, aggr="mean") if ets else None
                 for _ in range(n_layers)])
@@ -191,16 +228,46 @@ def make_model(in_dims: dict, n_out: int, hp: dict, approach: str):
             o, _ = nn.utils.rnn.pad_packed_sequence(o, batch_first=True)
             return torch.cat([o[i, :n] for i, n in enumerate(sizes)])
 
+        def learned(self, li: int, m: str, x, batch):
+            """W4: per dialogue, each node's top-k most similar other nodes (learned cosine), softmax-weighted."""
+            q = nn.functional.normalize(self.w4_q[li][m](x), dim=-1)
+            v = self.w4_v[li][m](x)
+            out, start = [], 0
+            for n in torch.bincount(batch).tolist():
+                if n < 2:
+                    out.append(torch.zeros_like(v[start:start + n]))
+                else:
+                    qs = q[start:start + n]
+                    s = qs @ qs.T - 1e4 * torch.eye(n, device=x.device)
+                    val, idx = s.topk(min(W4_K, n - 1), dim=1)
+                    w = torch.softmax(val / W4_TAU, dim=1)
+                    out.append((w.unsqueeze(-1) * v[start:start + n][idx]).sum(1))
+                start += n
+            return torch.cat(out)
+
         def forward(self, b):
             h = {m: self.norm_in[m](self.inp[m](self.feat_drop(b[m].x)) + self.spk(b[m].spk)) for m in mods}
             if hp["pre_gru"]:
                 z0 = torch.cat([h[m] for m in mods], 1)
                 z0 = self.pre_norm(z0 + self.drop(self.seq(self.pre_gru, z0, b)))
                 h = dict(zip(mods, torch.split(z0, d, 1)))
+            h_aux = {a: self.norm_aux[a](self.inp_aux[a](self.feat_drop(b[a].x))) for a in aux_dims}
             ei_d = {et: b[et].edge_index for et in ets}
             ea_d = {et: b[et].edge_attr for et in ets}
-            for conv, own, norm in zip(self.convs, self.own, self.norms):
-                msg = conv(h, ei_d, edge_attr_dict=ea_d) if conv is not None else {}
+            for li, (conv, own, norm) in enumerate(zip(self.convs, self.own, self.norms)):
+                hh = {**h, **h_aux}
+                for a in hyper:                       # W5: a hyperedge = the mean of its members (all modalities)
+                    acc = cnt = 0
+                    for m in mods:
+                        ei = b[a, "hyper", m].edge_index        # hyperedge -> turn
+                        n_a = b[a].num_nodes
+                        acc = acc + torch.zeros(n_a, d, device=h[m].device).index_add_(0, ei[0], h[m][ei[1]])
+                        cnt = cnt + torch.zeros(n_a, device=h[m].device).index_add_(
+                            0, ei[0], torch.ones(ei.shape[1], device=h[m].device))
+                    hh[a] = acc / cnt.clamp(min=1).unsqueeze(-1)
+                msg = conv(hh, ei_d, edge_attr_dict=ea_d) if conv is not None else {}
+                if approach == "W4":
+                    msg = {m: msg.get(m, 0) + self.learned(li, m, h[m], b[m].batch) for m in mods}
                 h = {m: norm[m](h[m] + self.drop(nn.functional.gelu(own[m](h[m]) + msg.get(m, 0)))) for m in mods}
             z = torch.cat([h[m] for m in mods], 1)
             if approach == "C5":
@@ -222,11 +289,16 @@ def metrics(p: np.ndarray, y: np.ndarray, soft: np.ndarray) -> dict:
 
 
 def run_fold(train: list, evals: list, in_dims: dict, n_out: int, hp: dict, approach: str, seed: int,
-             device: str, mod0: str, ymod: str, val: list | None = None) -> tuple[np.ndarray, np.ndarray, int]:
-    """val: the dialogues that choose the epoch; None = 10 % of `train` drawn by seed."""
+             device: str, mod0: str, ymod: str, val: list | None = None, aux_dims: dict | None = None,
+             save: Path | None = None, cost: dict | None = None) -> tuple[np.ndarray, np.ndarray, int]:
+    """val: the dialogues that choose the epoch; None = 10 % of `train` drawn by seed.
+    save: write the chosen epoch's weights there. cost: filled with parameters, seconds, peak GPU memory."""
     import torch
     from torch_geometric.loader import DataLoader
     torch.manual_seed(seed)
+    t_start = time.time()
+    if device == "cuda":
+        torch.cuda.reset_peak_memory_stats()
     if val is None:
         order = np.random.default_rng(seed).permutation(len(train))
         n_val = max(2, int(round(0.1 * len(train))))
@@ -234,7 +306,7 @@ def run_fold(train: list, evals: list, in_dims: dict, n_out: int, hp: dict, appr
         fit = [train[i] for i in order[n_val:]]
     else:
         fit = train
-    model = make_model(in_dims, n_out, hp, approach).to(device)
+    model = make_model(in_dims, n_out, hp, approach, aux_dims).to(device)
     weight = None
     if hp["class_weight"] == "inv":   # M3Net's recipe: 1 / class frequency of the training targets
         yt = torch.cat([d[ymod].y for d in fit])
@@ -295,7 +367,15 @@ def run_fold(train: list, evals: list, in_dims: dict, n_out: int, hp: dict, appr
             if wait >= hp["patience"]:
                 break
     model.load_state_dict(best_state)
+    t_train = time.time() - t_start
+    t0 = time.time()
     p, _, rows = predict(evals)
+    if cost is not None:
+        cost.update(params=int(sum(x.numel() for x in model.parameters())), train_s=round(t_train, 2),
+                    infer_ms_per_dialogue=round(1000 * (time.time() - t0) / max(len(evals), 1), 3),
+                    peak_mb=round(torch.cuda.max_memory_allocated() / 2 ** 20, 1) if device == "cuda" else None)
+    if save is not None:
+        torch.save(best_state, save)
     return p, rows, best_ep
 
 
@@ -334,6 +414,9 @@ def main() -> None:
     ap.add_argument("--pre_gru", action="store_true",
                     help="hybrid: a BiGRU over the dialogue before the graph layers (controls: C1 / C2 with it)")
     ap.add_argument("--shift_aux", type=float, default=0.0, help="weight of the emotion-shift auxiliary loss")
+    ap.add_argument("--nbr_k", type=int, default=5, help="B1 / B1N: neighbours per utterance (EXIST tuning chose 5)")
+    ap.add_argument("--n_themes", type=int, default=16, help="B4: k-means clusters (EXIST tuning chose 16)")
+    ap.add_argument("--save_models", action="store_true", help="write each fold's chosen weights (for the analysis)")
     ap.add_argument("--tag", default="", help="suffix of the run folder, e.g. _w5")
     ap.add_argument("--out_root", default="runs/erc")
     ap.add_argument("--test", action="store_true",
@@ -392,7 +475,9 @@ def main() -> None:
     hp = {k: getattr(a, k) for k in ["hidden", "layers", "dropout", "feat_dropout", "lr", "weight_decay",
                                        "batch", "epochs", "patience", "target", "msg", "shift_aux",
                                        "class_weight", "pre_gru"]}
-    dialogs = make_dialogues(df, feats, cls, a.approach, a.window)
+    nbr_app = a.approach in eg.NBR_APPROACHES
+    # B1 / B1N / B4 link to the fold's training utterances, so their dialogues are rebuilt per fold below
+    dialogs = make_dialogues(df, feats, cls, "W2" if nbr_app else a.approach, a.window)
     n_edges = sum(int(d[et].edge_index.shape[1]) for d in dialogs for et in d.edge_types)
     print(f"{a.approach} {tag_data}: {len(dialogs)} dialogues, {int((df.y >= 0).sum())} targets, classes {cls}, "
           f"modalities {in_dims}, {n_edges} edges in all, window {a.window}, device {device}")
@@ -408,6 +493,33 @@ def main() -> None:
     else:
         folds = [([d for d in dialogs if d.session not in (s, 5)], [d for d in dialogs if d.session == s], s, None)
                  for s in (1, 2, 3, 4)]
+    aux_dims = None
+    if nbr_app:
+        import erc_neighbors as en
+        vec = en.utt_vectors(feats, np.arange(len(df)))
+        dia = df.dialog.to_numpy()
+        rebuilt = []
+        for train, evals, held, val in folds:
+            ids_tr = {d.dialog for d in train}
+            pool = np.flatnonzero(df.dialog.isin(ids_tr).to_numpy() & (df.y.to_numpy() >= 0))
+            py = df.y.to_numpy()[pool]
+            if a.approach == "B4":
+                centres, dist = en.themes(vec[pool], py, len(cls), a.n_themes, seed=0)
+                nbr = {"theme": en.assign(vec, centres), "theme_x": np.concatenate([centres, dist], 1)}
+            else:
+                idx, sim = en.knn(vec, dia, vec[pool], dia[pool], a.nbr_k)
+                lab = np.eye(len(cls), dtype=np.float32)[py]
+                if a.approach == "B1N":
+                    lab = np.zeros_like(lab)          # the same nodes without their labels
+                nbr = {"idx": idx, "sim": sim, "x": np.concatenate([vec[pool], lab], 1)}
+            keep = {d.dialog for d in train} | {d.dialog for d in evals} | {d.dialog for d in (val or [])}
+            fd = {d.dialog: d for d in make_dialogues(df, feats, cls, a.approach, a.window, nbr, only=keep)}
+            rebuilt.append(([fd[d.dialog] for d in train], [fd[d.dialog] for d in evals], held,
+                            [fd[d.dialog] for d in val] if val is not None else None))
+            print(f"fold {held}: pool {len(pool)} training utterances", flush=True)
+        folds = rebuilt
+        aux = "th" if a.approach == "B4" else "nb"
+        aux_dims = {aux: int(folds[0][0][0][aux].x.shape[1])}
     setup_name = a.setup if a.features == "ours" else a.dataset
     out_dir = (Path(a.out_root) / (f"{tag_data}_{setup_name}" + ("_test" if a.test else "")) /
                f"{a.approach}{a.tag}")
@@ -419,19 +531,22 @@ def main() -> None:
     probs = []
     for seed in a.seeds:
         t0 = time.time()
-        parts, eps = [], []
+        parts, eps, costs = [], [], []
         for k, (train, evals, held, val) in enumerate(folds):
+            cost = {}
             p, rows, ep = run_fold(train, evals, in_dims, len(cls), hp, a.approach, seed * 100 + k + 1,
-                                   device, mod0, mod0, val=val)
+                                   device, mod0, mod0, val=val, aux_dims=aux_dims, cost=cost,
+                                   save=out_dir / f"model_seed{seed}_fold{held}.pt" if a.save_models else None)
             parts.append(pd.DataFrame(p, columns=[f"p_{c}" for c in cls]).assign(row=rows, fold=held))
             eps.append(ep)
+            costs.append(cost)
         res = pd.concat(parts).sort_values("row").reset_index(drop=True)
         res.insert(0, "utt_id", ids[res.row])
         res.insert(1, "session", df.session.to_numpy()[res.row])
         res.insert(2, "y", y_all.to_numpy()[res.row].astype(int))
         pm = res[[f"p_{c}" for c in cls]].to_numpy()
         m = metrics(pm, res.y.to_numpy(), soft_all[res.row])
-        summary["seeds"][seed] = {**m, "epochs": eps}
+        summary["seeds"][seed] = {**m, "epochs": eps, "cost": costs}
         res.drop(columns="row").to_csv(out_dir / f"seed{seed}.csv", index=False, float_format="%.5f",
                                        lineterminator=LF)
         probs.append(pm)

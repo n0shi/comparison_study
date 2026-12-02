@@ -16,6 +16,23 @@ of the dialogue. Only the edges change between approaches (as in EXIST):
   C2       random edges: per dialogue and relation, as many as W2 has, between
            random node pairs of the relation's node types (seeded by dialogue)
 
+EXIST's other approaches, moved to the dialogue (erc_results.md, "EXIST's graphs
+on the dialogues: plan"):
+
+  W1       modalities as nodes: only `same` (t_i <-> a_i), no context: does a
+           graph between one utterance's modalities add anything over C1?
+  W4       learned edges: `same` here; the context edges are chosen in the
+           model (erc_train.py), top-k of a learned similarity among every
+           pair of the dialogue, as EXIST's W4 among a video's nodes
+  W5       hypergraph (star expansion): `same`, plus hyperedge nodes
+           "hs" (one per speaker: all of that speaker's utterances) and "hw"
+           (one per block of 5 consecutive turns); member -> hyperedge mean,
+           hyperedge -> member messages (erc_train.py)
+  B1, B1N, B4   W2 plus links to other dialogues' training utterances
+           (erc_train.py with erc_neighbors.py): kNN neighbours with
+           (B1) or without (B1N) their labels; B4 the utterance's theme
+           (its k-means cluster of training utterances)
+
 Edge attribute (one value, every approach): |i - j| / (n_turns - 1), the
 distance in the dialogue (0 for `same`), so C2 / C3 carry it as W2 does.
 Edges are stored as (src_type, relation, dst_type) -> (2, E) int64.
@@ -28,12 +45,19 @@ import numpy as np
 
 CTX_SPK = ["self_past", "self_fut", "other_past", "other_fut"]
 CTX_DIR = ["past", "fut"]
-GRAPH_APPROACHES = ["C1", "C2", "C3", "W2", "W2nospk"]
+NBR_APPROACHES = ["B1", "B1N", "B4"]          # W2 + links to training utterances of other dialogues
+GRAPH_APPROACHES = ["C1", "C2", "C3", "W2", "W2nospk", "W1", "W4", "W5"] + NBR_APPROACHES
 APPROACHES = ["C0", "C5"] + GRAPH_APPROACHES
+HYPER_BLOCK = 5                                # W5: turns per block hyperedge
 
 
 def ctx_rels(approach: str) -> list[str]:
     return CTX_DIR if approach == "W2nospk" else CTX_SPK
+
+
+def aux_types(approach: str) -> list[str]:
+    """node types that are not modalities (no readout): hyperedges, neighbours, themes."""
+    return {"W5": ["hs", "hw"], "B1": ["nb"], "B1N": ["nb"], "B4": ["th"]}.get(approach, [])
 
 
 def edge_types(approach: str, mods: list[str]) -> list[tuple[str, str, str]]:
@@ -41,9 +65,25 @@ def edge_types(approach: str, mods: list[str]) -> list[tuple[str, str, str]]:
     modules do not depend on the dialogue)."""
     if approach not in GRAPH_APPROACHES or approach == "C1":
         return []
-    out = [(m, r, m) for m in mods for r in ctx_rels(approach)]
-    out += [(s, "same", d) for s in mods for d in mods if s != d]
+    same = [(s, "same", d) for s in mods for d in mods if s != d]
+    if approach in ("W1", "W4"):
+        return same
+    if approach == "W5":
+        return same + [(h, "hyper", m) for h in ("hs", "hw") for m in mods]
+    out = [(m, r, m) for m in mods for r in ctx_rels(approach)] + same
+    if approach in ("B1", "B1N"):
+        out += [("nb", "nbr", m) for m in mods]
+    if approach == "B4":
+        out += [("th", "theme", m) for m in mods]
     return out
+
+
+def hyperedges(spk: np.ndarray) -> dict[str, np.ndarray]:
+    """W5 membership (2, K): row 0 = turn, row 1 = hyperedge index, for "hs" and "hw"."""
+    n = len(spk)
+    turns = np.arange(n)
+    return {"hs": np.stack([turns, np.unique(spk, return_inverse=True)[1]]).astype(np.int64),
+            "hw": np.stack([turns, turns // HYPER_BLOCK]).astype(np.int64)}
 
 
 def _context(spk: np.ndarray, window: float, typed: bool) -> dict[str, np.ndarray]:
@@ -73,6 +113,8 @@ def build(spk: np.ndarray, approach: str, mods: list[str], window: int, dialog: 
     out = {}
     for et in types:
         src, rel, dst = et
+        if rel in ("hyper", "nbr", "theme"):   # aux -> modality edges are built in erc_train.py
+            continue
         ei = same if rel == "same" else ctx[rel]
         out[et] = ei
     if approach == "C2":                   # W2's counts, random pairs
