@@ -26,7 +26,7 @@ def utt_vectors(feats: dict, rows: np.ndarray) -> np.ndarray:
     for m in sorted(feats):
         x = feats[m][rows].astype(np.float32)
         parts.append(x / np.maximum(np.linalg.norm(x, axis=1, keepdims=True), 1e-8))
-    return np.concatenate(parts, 1) / np.sqrt(len(parts))
+    return (np.concatenate(parts, 1) / np.sqrt(len(parts))).astype(np.float32)
 
 
 def knn(q: np.ndarray, q_dialog: np.ndarray, p: np.ndarray, p_dialog: np.ndarray, k: int,
