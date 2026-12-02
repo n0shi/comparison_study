@@ -969,7 +969,7 @@ and above both floors):
     dialogues with their labels) is the best number, 70.2, but +0.8 over W2 is
     inside the noise.
 58. **On MELD context adds nothing**: every approach lies between 64.2 and 65.2,
-    no edges included (64.5), and no difference counts. MELD's dialogues are short
+    no edges included (64.5), and no difference counts. A likely reason: MELD's dialogues are short
     and its emotions follow the words more than the turn before; with a text
     encoder fine-tuned per utterance the context has little left to add (MultiEMO
     reports text alone 61.2, the full model 66.7; we are at 64.5 without context).
@@ -979,5 +979,5 @@ and above both floors):
     settings (trials 3, 4, 9 share the grid draws), so the search does not isolate
     the loss; it does show the comparisons hold whichever loss each model picks.
 60. Our best numbers with raw data only: IEMOCAP 70.2 (B1) / 69.5 (W2), MELD 65.2
-    (B4) / 65.0 (C5). MultiEMO reports 72.8 / 66.7 on a protocol that picks the
-    epoch on test; on MELD we are 1.5 points below it.
+    (B4) / 65.0 (C5). MultiEMO reports 72.8 / 66.7 on its own protocol (not the
+    same splits for model choice); on MELD we are 1.5 points below it.
