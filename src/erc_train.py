@@ -65,7 +65,9 @@ from sklearn.metrics import accuracy_score, f1_score
 import erc_graphs as eg
 from common import require, setup_stdout
 
-CLASSES = {"six": ["neu", "hap", "sad", "ang", "exc", "fru"], "four": ["neu", "hap", "sad", "ang"]}
+CLASSES = {"six": ["neu", "hap", "sad", "ang", "exc", "fru"], "four": ["neu", "hap", "sad", "ang"],
+           "seven": ["neutral", "joy", "surprise", "anger", "sadness", "disgust", "fear"]}   # MELD, our track
+UTTS_IEMOCAP = "outputs/erc/iemocap_utterances.csv"
 MAX_SPK = 8
 HEADS = 4
 LF = chr(10)
@@ -88,7 +90,7 @@ def load_feat(path: Path, ids: np.ndarray, layer: int | None = None, by_id: bool
 
 
 def make_dialogues(df: pd.DataFrame, feats: dict, cls: list[str], approach: str, window: int,
-                   nbr: dict | None = None, only: set | None = None) -> list:
+                   nbr: dict | None = None, only: set | None = None, hyper_block: int = eg.HYPER_BLOCK) -> list:
     """df: utt_id, dialog, turn, speaker, y (class index, -1 = context only), soft (JSON), split, session.
     nbr (B1 / B1N / B4, erc_neighbors.py): per table row, "idx" (N, k) neighbour rows, "sim" (N, k)
     and "x" (N, F) neighbour node features; or "theme" (N,) and "theme_x" (C, F). only: dialogue ids."""
@@ -124,7 +126,7 @@ def make_dialogues(df: pd.DataFrame, feats: dict, cls: list[str], approach: str,
             d[et].edge_attr = torch.from_numpy(at)
         n = len(rows)
         if approach == "W5":                          # hyperedge nodes: features are computed in the model
-            for h, mem in eg.hyperedges(spk_codes).items():
+            for h, mem in eg.hyperedges(spk_codes, hyper_block).items():
                 d[h].num_nodes = int(mem[1].max()) + 1
                 for m in mods:
                     d[h, "hyper", m].edge_index = torch.from_numpy(mem[[1, 0]].copy())
@@ -149,7 +151,31 @@ def make_dialogues(df: pd.DataFrame, feats: dict, cls: list[str], approach: str,
 
 
 # ------------------------------------------------------------------ model
-W4_K, W4_TAU = 10, 0.1     # W4: neighbours kept per node, softmax temperature of the learned similarity
+W4_K, W4_TAU = 10, 0.1     # W4 defaults: neighbours kept per node, softmax temperature of the learned similarity
+FOCAL_GAMMA = 2.0
+SWFC_MU, SWFC_TAU, SWFC_ALPHA, SWFC_GAMMA = 0.4, 0.8, 0.8, 2.0   # MultiEMO's values (mu1 = 0.4, no Soft-HGR)
+
+
+def swfc(z, y, freq):
+    """MultiEMO's sample-weighted focal contrastive loss over the batch's labelled utterances:
+    for anchor j and positive g (same label), s = exp(z_j.z_g / tau) / sum_{s != j} exp(z_j.z_s / tau);
+    loss = mean_j w_j * mean_g (1 - s)^gamma * (-log s), w_j = (1 / freq_y)^alpha normalised to mean 1."""
+    import torch
+    z = torch.nn.functional.normalize(z, dim=-1)
+    n = z.shape[0]
+    if n < 2:
+        return z.sum() * 0
+    sim = z @ z.T / SWFC_TAU
+    eye = torch.eye(n, dtype=torch.bool, device=z.device)
+    logp = sim - torch.logsumexp(sim.masked_fill(eye, float("-inf")), 1, keepdim=True)
+    pos = (y[:, None] == y[None, :]) & ~eye
+    has = pos.any(1)
+    if not has.any():
+        return z.sum() * 0
+    term = ((1 - logp.exp()) ** SWFC_GAMMA * -logp) * pos
+    per = term.sum(1)[has] / pos.sum(1)[has]
+    w = (1.0 / freq[y[has]]) ** SWFC_ALPHA
+    return (w / w.mean() * per).mean()
 
 
 def make_model(in_dims: dict, n_out: int, hp: dict, approach: str, aux_dims: dict | None = None):
@@ -239,8 +265,8 @@ def make_model(in_dims: dict, n_out: int, hp: dict, approach: str, aux_dims: dic
                 else:
                     qs = q[start:start + n]
                     s = qs @ qs.T - 1e4 * torch.eye(n, device=x.device)
-                    val, idx = s.topk(min(W4_K, n - 1), dim=1)
-                    w = torch.softmax(val / W4_TAU, dim=1)
+                    val, idx = s.topk(min(hp["w4_k"], n - 1), dim=1)
+                    w = torch.softmax(val / hp["w4_tau"], dim=1)
                     out.append((w.unsqueeze(-1) * v[start:start + n][idx]).sum(1))
                 start += n
             return torch.cat(out)
@@ -308,10 +334,14 @@ def run_fold(train: list, evals: list, in_dims: dict, n_out: int, hp: dict, appr
         fit = train
     model = make_model(in_dims, n_out, hp, approach, aux_dims).to(device)
     weight = None
+    yt = torch.cat([d[ymod].y for d in fit])
+    cnt = torch.bincount(yt[yt >= 0], minlength=n_out).float().clamp(min=1)
     if hp["class_weight"] == "inv":   # M3Net's recipe: 1 / class frequency of the training targets
-        yt = torch.cat([d[ymod].y for d in fit])
-        cnt = torch.bincount(yt[yt >= 0], minlength=n_out).float().clamp(min=1)
         weight = (cnt.sum() / cnt).to(device)
+    if hp["loss"] == "ce_w":          # the same, normalised to mean 1 (the loss keeps its scale)
+        w = cnt.sum() / cnt
+        weight = (w / w.mean()).to(device)
+    freq = (cnt / cnt.sum()).to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=hp["lr"], weight_decay=hp["weight_decay"])
     gen = torch.Generator().manual_seed(seed)
     loader = DataLoader(fit, batch_size=hp["batch"], shuffle=True, generator=gen)
@@ -346,8 +376,13 @@ def run_fold(train: list, evals: list, in_dims: dict, n_out: int, hp: dict, appr
                 keep = q.sum(1) > 0
                 q = q[keep] / q[keep].sum(1, keepdim=True)
                 loss = -(q * torch.log_softmax(logits[keep], -1)).sum(1).mean()
+            elif hp["loss"] == "focal":       # focal loss, gamma 2
+                lp = torch.log_softmax(logits, -1).gather(1, y[m][:, None]).squeeze(1)
+                loss = -((1 - lp.exp()) ** FOCAL_GAMMA * lp).mean()
             else:
                 loss = torch.nn.functional.cross_entropy(logits, y[m], weight=weight)
+                if hp["loss"] == "ce_swfc":   # MultiEMO's sample-weighted focal contrastive term
+                    loss = (1 - SWFC_MU) * loss + SWFC_MU * swfc(model.z[m], y[m], freq)
             if hp["shift_aux"] > 0:
                 sh = b[mod0].shift
                 ok = sh >= 0
@@ -385,7 +420,7 @@ def main() -> None:
     ap.add_argument("--approach", required=True, choices=eg.APPROACHES)
     ap.add_argument("--setup", default="six", choices=list(CLASSES))
     ap.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2, 3, 4])
-    ap.add_argument("--utts", default="outputs/erc/iemocap_utterances.csv")
+    ap.add_argument("--utts", default=UTTS_IEMOCAP, help="MELD (--features ours): outputs/erc/meld_utterances.csv")
     ap.add_argument("--feat_dir", default="outputs/erc")
     ap.add_argument("--text", default="e5", choices=["e5", "roberta", "robertaft", "robertains", "c0xta", "none"],
                     help="robertaft = erc_text_finetune.py (fine-tuned out of fold by session); robertains = the "
@@ -414,6 +449,12 @@ def main() -> None:
     ap.add_argument("--pre_gru", action="store_true",
                     help="hybrid: a BiGRU over the dialogue before the graph layers (controls: C1 / C2 with it)")
     ap.add_argument("--shift_aux", type=float, default=0.0, help="weight of the emotion-shift auxiliary loss")
+    ap.add_argument("--loss", default="ce", choices=["ce", "ce_w", "focal", "ce_swfc"],
+                    help="ce; ce_w = class weights 1 / frequency (mean 1); focal (gamma 2); ce_swfc = 0.6 CE + "
+                         "0.4 MultiEMO's sample-weighted focal contrastive loss on the utterance vector")
+    ap.add_argument("--w4_k", type=int, default=W4_K, help="W4: neighbours kept per node")
+    ap.add_argument("--w4_tau", type=float, default=W4_TAU, help="W4: softmax temperature")
+    ap.add_argument("--hyper_block", type=int, default=eg.HYPER_BLOCK, help="W5: turns per block hyperedge")
     ap.add_argument("--nbr_k", type=int, default=5, help="B1 / B1N: neighbours per utterance (EXIST tuning chose 5)")
     ap.add_argument("--n_themes", type=int, default=16, help="B4: k-means clusters (EXIST tuning chose 16)")
     ap.add_argument("--save_models", action="store_true", help="write each fold's chosen weights (for the analysis)")
@@ -423,7 +464,8 @@ def main() -> None:
                     help="evaluate the test split (after the freeze): ours = session 5, lit = the files' test ids")
     ap.add_argument("--features", default="ours", choices=["ours", "lit"],
                     help="ours = erc_iemocap_features.py; lit = the MMGCN / M3Net pickles (erc_lit_data.py)")
-    ap.add_argument("--dataset", default="iemocap", choices=["iemocap", "meld"], help="lit only; ours is IEMOCAP")
+    ap.add_argument("--dataset", default="iemocap", choices=["iemocap", "meld"],
+                    help="ours MELD: the raw-release track (outputs/erc/meld); dev = the release's dev split")
     ap.add_argument("--lit_dir", default="/mnt/project/perun2601420/erc_data/lit_features/m3net")
     ap.add_argument("--lit_text", default="r1", choices=["r1", "rmean"], help="RoBERTa layer 1, or the mean of the 4")
     ap.add_argument("--lit_audio", default="opensmile", choices=["opensmile", "wavlm"],
@@ -448,11 +490,18 @@ def main() -> None:
         mods = a.mods or ["t", "a", "v"]
         feats = {m: all_feats[m] for m in mods}
     else:
-        require(a.dataset == "iemocap", "our features exist for IEMOCAP only")
+        if a.dataset == "meld":               # our MELD track (erc_meld_parse.py): its own table and feature folder
+            a.setup = "seven"
+            if a.utts == UTTS_IEMOCAP:
+                a.utts = "outputs/erc/meld_utterances.csv"
+            if a.feat_dir == "outputs/erc":
+                a.feat_dir = "outputs/erc/meld"
         cls = CLASSES[a.setup]
         df = pd.read_csv(a.utts, keep_default_na=False)
         df["y"] = df[a.setup].map({c: i for i, c in enumerate(cls)}).fillna(-1).astype(int)
-        df["split"] = np.where(df.session == 5, "test", "train")
+        if a.dataset == "iemocap":
+            df["split"] = np.where(df.session == 5, "test", "train")
+        require(set(df.split) <= {"train", "dev", "test"}, "splits", found=sorted(set(df.split)))
         ids0 = df.utt_id.to_numpy()
         mods = a.mods or [m for m, on in (("t", a.text != "none"), ("a", a.audio != "none"),
                                           ("v", a.visual != "none")) if on]
@@ -465,7 +514,7 @@ def main() -> None:
                           load_feat(Path(a.feat_dir) / "feat_wavlm.h5", ids0, layer=a.wavlm_layer))
         if "v" in mods:
             feats["v"] = load_feat(Path(a.feat_dir) / "feat_face.h5", ids0)
-        tag_data = f"iemocap_ours_{a.text}" + ((f"_wavlm{a.wavlm_layer}" if a.audio == "wavlm" else f"_{a.audio}")
+        tag_data = f"{a.dataset}_ours_{a.text}" + ((f"_wavlm{a.wavlm_layer}" if a.audio == "wavlm" else f"_{a.audio}")
                                                       if "a" in mods else "") + ("_face" if "v" in mods else "")
     require(len(feats) > 0, "at least one modality")
     ids = df.utt_id.to_numpy()
@@ -474,10 +523,11 @@ def main() -> None:
     in_dims = {m: x.shape[1] for m, x in feats.items()}
     hp = {k: getattr(a, k) for k in ["hidden", "layers", "dropout", "feat_dropout", "lr", "weight_decay",
                                        "batch", "epochs", "patience", "target", "msg", "shift_aux",
-                                       "class_weight", "pre_gru"]}
+                                       "class_weight", "pre_gru", "loss", "w4_k", "w4_tau", "hyper_block",
+                                       "nbr_k", "n_themes"]}
     nbr_app = a.approach in eg.NBR_APPROACHES
     # B1 / B1N / B4 link to the fold's training utterances, so their dialogues are rebuilt per fold below
-    dialogs = make_dialogues(df, feats, cls, "W2" if nbr_app else a.approach, a.window)
+    dialogs = make_dialogues(df, feats, cls, "W2" if nbr_app else a.approach, a.window, hyper_block=a.hyper_block)
     n_edges = sum(int(d[et].edge_index.shape[1]) for d in dialogs for et in d.edge_types)
     print(f"{a.approach} {tag_data}: {len(dialogs)} dialogues, {int((df.y >= 0).sum())} targets, classes {cls}, "
           f"modalities {in_dims}, {n_edges} edges in all, window {a.window}, device {device}")
@@ -488,6 +538,9 @@ def main() -> None:
         by = {s: [d for d in dialogs if d.split == s] for s in ("train", "valid", "test")}
         print("split (dialogues):", {s: len(v) for s, v in by.items()})
         folds = [(by["train"], by["test" if a.test else "valid"], "test" if a.test else "valid", by["valid"])]
+    elif a.dataset == "meld":        # train on the training split; the epoch on 10 % of its dialogues; dev or test
+        ev = "test" if a.test else "dev"
+        folds = [([d for d in dialogs if d.split == "train"], [d for d in dialogs if d.split == ev], ev, None)]
     elif a.test:
         folds = [([d for d in dialogs if d.session < 5], [d for d in dialogs if d.session == 5], 5, None)]
     else:

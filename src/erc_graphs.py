@@ -78,12 +78,12 @@ def edge_types(approach: str, mods: list[str]) -> list[tuple[str, str, str]]:
     return out
 
 
-def hyperedges(spk: np.ndarray) -> dict[str, np.ndarray]:
+def hyperedges(spk: np.ndarray, block: int = HYPER_BLOCK) -> dict[str, np.ndarray]:
     """W5 membership (2, K): row 0 = turn, row 1 = hyperedge index, for "hs" and "hw"."""
     n = len(spk)
     turns = np.arange(n)
     return {"hs": np.stack([turns, np.unique(spk, return_inverse=True)[1]]).astype(np.int64),
-            "hw": np.stack([turns, turns // HYPER_BLOCK]).astype(np.int64)}
+            "hw": np.stack([turns, turns // block]).astype(np.int64)}
 
 
 def _context(spk: np.ndarray, window: float, typed: bool) -> dict[str, np.ndarray]:

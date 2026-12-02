@@ -900,3 +900,25 @@ share (lift −0.003 to +0.004). The same speaker's neighbours share the label i
     the turns where the emotion persists; on shifts W2 fixes as many as it breaks.
 56. **A graph costs seconds per run**: the comparison with the BiGRU is not about
     compute (9.8 s against 9.6 s), and the features, not the graph, set the bill.
+
+## Search with the loss as a setting: rules (written 2026-12-03, before its runs)
+
+The leading ERC models differ more in their losses than in their graphs (MultiEMO:
+CE + a sample-weighted focal contrastive term; M3Net: class-weighted CE; others:
+focal, contrastive, distillation), and the approaches here had different tuning
+budgets (C1 ... W2: 10 trials; EXIST's others: none). So every approach gets the
+same search (`src/erc_search.py`, `cluster/erc_search.slurm`), on both tracks:
+
+- 16 trials: trial 0 = W2's tuned trial t3 with plain CE and the approach's
+  defaults; trials 1-15 drawn once (numpy seed 2026, the same for every approach)
+  from the shared grid and the loss: ce, ce_w (class weights 1 / frequency, mean 1),
+  focal (gamma 2), ce_swfc (0.6 CE + 0.4 MultiEMO's SWFC on the utterance vector,
+  its tau 0.8, alpha 0.8, gamma 2); the approach's own settings drawn with seed 2027
+  (W2 window 5 / 10 / 20; W4 k 5 / 10 / 20 and temperature 0.05 / 0.1 / 0.5; W5
+  block 3 / 5 / 10; B1, B1N k 3 / 5 / 10 / 20; B4 themes 8 / 16 / 32).
+- Dev: IEMOCAP leave one session out on sessions 1-4; MELD the release's dev split
+  (epoch on 10 % of the training dialogues). 3 seeds per trial; the best 3-seed
+  ensemble weighted F1 is chosen (ties: the lower trial).
+- Test once: the chosen trial with seeds 0-9 (`<A>_stuned`), read with the
+  per-approach seed floors: W2 against C1, C2, C3, C5; each EXIST design against
+  W2 and C5. The earlier tuned results (`_tuned`) stay reported.
