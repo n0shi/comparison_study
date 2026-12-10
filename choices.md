@@ -554,6 +554,44 @@ nothing is chosen by it. Limit, as for the deletion tests: removed players
 give inputs the model saw only as whole node types under node-type dropout,
 never as single fields.
 
+### Shapley values over node groups: result (2026-12-10, 5 seeds, 2508 videos)
+
+`results/graphs_v3_shapley/summary.csv` (Perun). Task 3.1, value = P(YES);
+mean |φ| per video (95 % video bootstrap within ±0.003) next to the mean
+|leave-one-out| effect that `--explain` measures:
+
+| player | C1 \|φ\| | C1 \|loo\| | W2 \|φ\| | W2 \|loo\| | W2 corr(φ, gold) |
+|---|---|---|---|---|---|
+| TARGET | 0.088 | 0.036 | 0.093 | 0.048 | 0.49 |
+| MESSAGE | 0.076 | 0.028 | 0.075 | 0.035 | 0.48 |
+| SITUATION | 0.042 | 0.009 | 0.045 | 0.012 | 0.40 |
+| PEOPLE | 0.022 | 0.003 | 0.036 | 0.006 | 0.01 |
+| org | 0.083 | 0.070 | 0.078 | 0.060 | 0.48 |
+| clip | 0.042 | 0.032 | 0.045 | 0.038 | 0.08 |
+| speech | 0.021 | 0.020 | 0.030 | 0.029 | 0.08 |
+
+Base (hub only) 0.483 (C1) / 0.465 (W2), the full models' mean 0.470 /
+0.466: the hub alone predicts about the prior, everything else is the
+players'. Findings:
+
+1. **The VLM fields are redundant with each other, the other groups are
+   not.** For the four fields Shapley is 2-6 times the leave-one-out effect
+   (removing one field alone is compensated by the others); for org, clip and
+   speech the two agree (ratio 1.0-1.3). The deletion tests had shown the
+   same from the other side: TARGET alone −0.012, MESSAGE alone −0.007, both
+   −0.054 ICM-Soft-Norm (C1, 3.1).
+2. **What decides is TARGET, MESSAGE and the organisers' text**, and they
+   decide in the right direction: their φ correlates 0.48-0.49 with the
+   annotators' share of YES. SITUATION follows (0.40). PEOPLE, clip and
+   speech move predictions about as much as SITUATION or less, but without
+   relation to the label (0.01-0.08): video and speech are noise-level for
+   the decision.
+3. **W2 and C1 rely on the same things** in the same order; W2 leans a little
+   more on TARGET and PEOPLE. The graph's edges do not change what the model
+   uses, which matches W2 ≈ C1 in score.
+4. Checks: base + Σφ = full prediction for every video (error < 1e-6); the
+   729 videos without speech get φ_speech = 0 exactly (null player).
+
 ## Open
 
 | Choice | Candidates | Settled by |
