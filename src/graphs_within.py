@@ -41,6 +41,9 @@ picks the pairs.
 
 Controls on the same nodes, with the same relation types:
   C1  no edges at all (each node encoded alone, then pooled)
+  C5  C1's graph; train.py runs a bidirectional GRU over the video's 4 moments
+      (each moment = its clip + its speech), the sequence model of the ERC
+      study moved to the video (choices.md, "C5 on EXIST")
   C2  random edges, the same number per relation and video as W2
       (seeded by video id, so every run sees the same graph)
   C3  every pair of nodes for each relation type
@@ -96,7 +99,7 @@ from common import load_config, require, setup_stdout
 N_WIN = 4
 DELTA_FRAC = 0.25      # a moment ties with the best one if within this share of a real match
 TAU_PCT = 95           # "shown at all": best similarity above this percentile of random videos' best
-APPROACHES = ["W2", "C1", "C2", "C3", "W3", "W4", "W1", "W5", "W6"]  # new ones last; B: graphs_between.py
+APPROACHES = ["W2", "C1", "C2", "C3", "W3", "W4", "W1", "W5", "W6", "C5"]  # new ones last; B: graphs_between.py
 # undirected relation types: (node type a, name, node type b); same-type ones are stored
 # once in both directions, cross-type ones as (a, name, b) and (b, rev_name, a)
 UNDIRECTED = [("speech", "next", "speech"), ("clip", "next", "clip"), ("speech", "overlaps", "clip"),
@@ -332,7 +335,7 @@ def build(ft: Features, k: str, approach: str, cal: dict, seed: int = 0) -> dict
         und = {**w2, ("field", "grounds", "clip"): [(f, m) for f in range(4) for m in frames[f]],
                ("field", "paraphrases", "speech"): [(f, node_of[m]) for f in range(4) for m in speech[f]
                                                     if m in node_of]}
-    elif approach == "C1":
+    elif approach in ("C1", "C5"):           # C5: C1's graph; train.py adds a BiGRU over the 4 moments
         und = {r: [] for r in w2}
     elif approach in ("C3", "W4"):            # W4: C3's pairs are its candidates
         und = {r: all_pairs(r[0], r[2]) for r in w2}

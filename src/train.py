@@ -38,6 +38,17 @@ Network
           msim; self-loops), a weight per moment by softmax within the video,
           and the weighted sum of the content vectors joins the readout. Its
           modules are created last.
+  C5 only  the sequence control (choices.md, "C5 on EXIST"): C1's graph, and
+          before the first layer a bidirectional GRU over the video's 4
+          moments in time order, each moment = its clip node + its speech node
+          (if any); the GRU's output is added back to those nodes (residual,
+          LayerNorm). Created last, so C5 and C1 start from the same weights.
+  --explain  after each fold, the outer fold is predicted again with parts
+          removed at inference (no retraining; choices.md, "Explanation and
+          cost"): each node type, each VLM field, TARGET and MESSAGE together,
+          each relation (graphs with edges), the moment sequence (C5);
+          oof_outer_ablate_<part>.csv next to oof_outer.csv. A removed node is
+          what node-type dropout does in training: zeroed, its edges gone.
   B1 / B1N only  neighbour videos (Step 16, graphs_between.py) on top of C3's
           graph: a neighbour node is Linear([video vector | soft label x shown |
           shown]); it sends to the hub over one GATv2 per candidate source
@@ -246,8 +257,12 @@ def make_model(in_dims: dict, n_out: int, hp: dict, between: dict | None = None,
                 self.m_conv = HeteroConv({et: GATv2Conv(d, d // HEADS, heads=HEADS, edge_dim=1, add_self_loops=True,
                                                         dropout=dropout) for et in aux_ets}, aggr="mean")
                 self.m_score = nn.Linear(d, 1)
+            if approach == "C5":               # the moment sequence, last as well
+                self.seq_gru = nn.GRU(d, d // 2, batch_first=True, bidirectional=True)
+                self.seq_norm = nn.ModuleDict({t: nn.LayerNorm(d) for t in ("clip", "speech")})
             self.last = None
             self.last_nbr = None
+            self.ablate = None                 # --explain: {"nodes": {type: field positions or None}, "rels": set, "no_seq": bool}
 
         def select(self, h, ei_d, ea_d):
             """W4: keep each receiving node's learn_k best candidate edges (non-member
@@ -294,10 +309,23 @@ def make_model(in_dims: dict, n_out: int, hp: dict, between: dict | None = None,
                 for j, t in enumerate(drop_types):
                     keep[t] = (~(hit & (which == j)))[b[t].batch].unsqueeze(-1).float()
             # a dropped node type also loses its edges, so it sends and receives nothing
+            ab = self.ablate if not self.training else None
+            if ab:                                 # --explain: remove parts at inference
+                keep = {}
+                for t, fields in ab.get("nodes", {}).items():
+                    k = torch.zeros(b[t].num_nodes, 1, device=b["hub"].x.device)
+                    if fields is not None:         # only these field positions are removed
+                        k = (~torch.isin(b[t].pos_id, torch.tensor(fields, device=k.device))).float().unsqueeze(-1)
+                    keep[t] = k
             ei_d, ea_d = b.edge_index_dict, b.edge_attr_dict
+            if ab and ab.get("rels"):
+                ei_d, ea_d = dict(ei_d), dict(ea_d)
+                for et in list(ei_d):
+                    if et[1].removeprefix("rev_") in ab["rels"]:
+                        ei_d[et], ea_d[et] = ei_d[et][:, :0], ea_d[et][:0]
             if keep:
                 ei_d, ea_d = dict(ei_d), dict(ea_d)
-                for et, ei in b.edge_index_dict.items():
+                for et, ei in list(ei_d.items()):
                     src, _, dst = et
                     m = torch.ones(ei.size(1), dtype=torch.bool, device=ei.device)
                     if src in keep:
@@ -316,6 +344,18 @@ def make_model(in_dims: dict, n_out: int, hp: dict, between: dict | None = None,
                 h[t] = self.norm_in[t](z) * keep.get(t, 1)
             if learn_k is not None:
                 ei_d, ea_d = self.select(h, ei_d, ea_d)
+            if approach == "C5" and not (ab and ab.get("no_seq")):
+                cb = b["clip"]
+                require(bool((cb.ptr[1:] - cb.ptr[:-1] == gw.N_WIN).all()), f"C5: {gw.N_WIN} clips per video")
+                content = h["clip"]
+                if h["speech"].size(0):            # moment m of video g is clip node ptr[g] + m
+                    idx = cb.ptr[b["speech"].batch] + b["speech"].pos_id
+                    content = content.index_add(0, idx, h["speech"])
+                o, _ = self.seq_gru(content.view(n_graphs, gw.N_WIN, d))
+                o = self.drop(o.reshape(-1, d))
+                h["clip"] = self.seq_norm["clip"](h["clip"] + o) * keep.get("clip", 1)
+                if h["speech"].size(0):
+                    h["speech"] = self.seq_norm["speech"](h["speech"] + o[idx]) * keep.get("speech", 1)
             nbr_sel = None
             if between is not None:
                 nb = b["nbr"]
@@ -405,6 +445,21 @@ def make_model(in_dims: dict, n_out: int, hp: dict, between: dict | None = None,
     return GraphModel()
 
 
+def explain_variants(approach: str) -> dict:
+    """--explain: the parts removed at inference, one prediction of the outer fold each."""
+    v = {f"no_{t}": {"nodes": {t: None}} for t in ("field", "speech", "clip", "org")}
+    v.update({f"no_{f}": {"nodes": {"field": [j]}} for j, f in enumerate(gw.FIELDS)})
+    v["no_TARGET_MESSAGE"] = {"nodes": {"field": [0, 1]}}
+    v["no_rel_member"] = {"rels": {"member"}}               # the hub sees no node
+    if approach not in ("C1", "C5"):
+        rels = sorted({et[1].removeprefix("rev_") for et in gw.edge_types(False, approach)} - {"member"})
+        v.update({f"no_rel_{r}": {"rels": {r}} for r in rels})
+        v["no_rel_content"] = {"rels": set(rels)}           # every edge but the hub's
+    if approach == "C5":
+        v["no_seq"] = {"no_seq": True}
+    return v
+
+
 # ------------------------------------------------------------------ data
 def to_hetero(g: dict, y: np.ndarray | None):
     import torch
@@ -487,6 +542,8 @@ def main() -> None:
     ap.add_argument("--smoke", action="store_true", help="300 training videos, 2 epochs, fold 1")
     ap.add_argument("--fix", nargs="*", default=[], metavar="NAME=VALUE",
                     help="set a tuned setting to one value in every fold (k sweeps), e.g. --fix nbr_k=5")
+    ap.add_argument("--explain", action="store_true",
+                    help="also predict the outer fold with parts removed (explain_variants; choices.md)")
     ap.add_argument("--skip-done", action="store_true",
                     help="exit quietly if this run's manifest (or tuning file) is already there")
     a = ap.parse_args()
@@ -764,7 +821,7 @@ def main() -> None:
                 "w3_edges": str(w3_path) if a.approach == "W3" else None,
                 "candidates": str(cand_path) if is_b else None,
                 "neighbour_pools": "train/select: inner{k}.1, predict: outer{k}" if is_b else None, "folds": {}}
-    oof, tests = [], {}
+    oof, tests, abl = [], {}, {}
     with cost_log(cfg.out("costs.jsonl"), a.approach, f"{task}_seed{a.seed}", "train",
                   gpus=int(dev.type == "cuda"), folds=a.folds, hyper=a.hyper, smoke=a.smoke):
         for k in a.folds:
@@ -773,6 +830,11 @@ def main() -> None:
             g_fit, g_pred = graph_sets(k, fold_hp[k], tr, sel, outer)
             model, best, best_epoch, log = fit(k, fold_hp[k], a.seed, tr, sel, g_fit)
             oof.append(predict(model, outer, g_pred).assign(fold=k, best_epoch=best_epoch))
+            if a.explain:
+                for name, ab in explain_variants(a.approach).items():
+                    model.ablate = ab
+                    abl.setdefault(name, []).append(predict(model, outer, g_pred).assign(fold=k))
+                model.ablate = None
             tests[k] = predict(model, test_ids, g_pred)
             if a.approach == "W4":
                 dump_edges(model, graphs, [train_ids, test_ids], dev, out / f"learned_edges_fold{k}.jsonl.gz")
@@ -787,6 +849,9 @@ def main() -> None:
 
     o = pd.concat(oof)[["id_EXIST", *[f"p_{c}" for c in classes], "fold", "best_epoch"]]
     o.to_csv(out / "oof_outer.csv", index=False)
+    for name, parts in abl.items():
+        pd.concat(parts)[["id_EXIST", *[f"p_{c}" for c in classes], "fold"]].to_csv(
+            out / f"oof_outer_ablate_{name}.csv", index=False)
     if len(tests) == 5:
         cols = [f"p_{c}" for c in classes]
         mean = sum(t[cols].to_numpy() for t in tests.values()) / 5

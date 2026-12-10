@@ -493,6 +493,44 @@ neighbour pools and label masking). B2 and B5 are not run.
   theme node; B3 keeps exactly `keep_k` neighbours, the best by score, and
   the scorer receives a gradient.
 
+### C5 on EXIST, explanation and cost (written 2026-12-10, before any of these runs)
+
+**C5, the sequence control** (the ERC study's BiGRU moved to the video, so the
+question "does a graph beat a sequence model" is asked on all three datasets).
+A video's only ordered parts are its 4 moments (clip + timed speech); the
+fields, the organisers' text and the hub have no order, and videos have none
+between them, so C5 exists inside a video only. C5 = C1's graph and network,
+plus one bidirectional GRU layer over the 4 moments before the first layer
+(each moment = its clip node + its speech node; the output is added back to
+those nodes, residual and LayerNorm; created last, so C5 and C1 start from the
+same weights). Setup v3 unchanged: 20 trials scored over 3 seeds per fold,
+then seeds 42-46, tasks 3.1, 3.2, 3.3 (3.3 exploratory). Read with
+`sharp_check.py` and the floors above (raw 0.012 / 0.0063 / 0.005, sharp 0.001 /
+0.004 / 0.0055): C5 − C1 (does a sequence help), C5 − W2 and C5 − C3 (a graph
+against the sequence). Expected before the run: C5 ≈ C1, as C3 ≈ C1 and the
+4 clips have cosine 0.91 to each other.
+
+**Explanation (deletion tests, PLAN goal 5.2).** C1, W2 and C5 are trained
+again with `--explain` in `runs/graphs_v3_explain` (their v3 tuning, seeds
+42-46, tasks 3.1 and 3.2): after each fold the outer fold is predicted again
+with one part removed at inference, as node-type dropout removes it in
+training (zeroed, edges gone): each node type (field, speech, clip, org),
+each VLM field (TARGET, MESSAGE, SITUATION, PEOPLE), TARGET and MESSAGE
+together, the hub's member edges, each W2 relation and all of W2's content
+edges, and C5's moment sequence. Read (`src/exist_explain.py`): ICM-Soft-Norm,
+AUC and cross-entropy of the seed ensemble, full − removed with the author
+bootstrap (1000 resamples). Descriptive, nothing is chosen by it; it answers
+"what does the model rely on" and settles the paper's claim that TARGET and
+MESSAGE carry the intention.
+
+**Cost (PLAN goal 4).** `src/cost_report.py`, from what the runs logged
+(`outputs/costs.jsonl`: GPU-hours of tuning and of each training run; the
+manifests: parameters) and from Slurm's accounting of every finished job of the
+feature pipeline (VLM descriptions, ASR, encoders, W3's VLM edges), the same for
+the ERC study (`summary.json` costs, the feature jobs). One table per dataset:
+what an approach needs before training, its tuning and training GPU-hours,
+parameters, inference time where logged, and its score against C1.
+
 ## Open
 
 | Choice | Candidates | Settled by |
