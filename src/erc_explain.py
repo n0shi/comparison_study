@@ -17,6 +17,11 @@ outputs/erc/explain/.
                (does the graph look at neighbours that share the emotion?)
   --ablate     W2's test wF1 with one relation's edges removed at inference
                (no retraining): which part of the structure the model uses
+  --compare A B  where run folder A changes run folder B's predictions (seed
+               ensembles on the same test utterances): accuracy of each, fixed
+               and broken, by utterance length, position and emotion shift;
+               confusion matrices (e.g. the contextual text against the
+               per-utterance text) -> compare_<A>_vs_<B>.csv
 
 Usage (GPU node or CPU for --cost / --errors):
     python src/erc_explain.py --cost --errors --attention --ablate
@@ -111,6 +116,51 @@ def errors(a, df: pd.DataFrame, cls: list[str], out: Path) -> None:
     t = pd.DataFrame(rows)
     print(t.to_string(index=False))
     t.to_csv(out / "where_w2_helps.csv", index=False, lineterminator=LF)
+
+
+def groups_of(df: pd.DataFrame, utts: pd.Series) -> dict:
+    """masks over utts: length in words, third of the dialogue, emotion shift (as errors())."""
+    base = pd.DataFrame({"utt_id": utts}).merge(df[["utt_id", "text", "turn", "dialog", "speaker"]], on="utt_id")
+    words = base.text.str.split().str.len().to_numpy()
+    full = df.sort_values(["dialog", "turn"])
+    pos = full.groupby("dialog").cumcount()
+    rel = (pos / full.groupby("dialog").turn.transform("count"))
+    base = base.merge(pd.DataFrame({"utt_id": full.utt_id, "rel": rel}), on="utt_id")
+    lab = df[df.y >= 0].sort_values(["dialog", "turn"])
+    prev = lab.groupby(["dialog", "speaker"]).y.shift(1)
+    shift = pd.Series(np.where(prev.isna(), -1, (lab.y != prev).astype(int)), index=lab.utt_id)
+    sh = shift.reindex(base.utt_id).to_numpy()
+    return {"all": np.ones(len(base), bool), "words <= 3": words <= 3, "words 4-10": (words >= 4) & (words <= 10),
+            "words > 10": words > 10, "first third": base.rel.to_numpy() < 1 / 3,
+            "middle third": (base.rel.to_numpy() >= 1 / 3) & (base.rel.to_numpy() < 2 / 3),
+            "last third": base.rel.to_numpy() >= 2 / 3, "no shift": sh == 0, "shift": sh == 1}
+
+
+def compare(a, df, cls, out: Path) -> None:
+    A, B = (Path(x) for x in a.compare)
+    ea, eb = ensemble(A), ensemble(B)
+    require((ea.utt_id.to_numpy() == eb.utt_id.to_numpy()).all(), "the two runs score the same utterances")
+    pc = [f"p_{c}" for c in cls]
+    y, pa, pb = ea.y.to_numpy(), ea[pc].to_numpy().argmax(1), eb[pc].to_numpy().argmax(1)
+    rows = []
+    for g, mk in groups_of(df, ea.utt_id).items():
+        rows.append(dict(group=g, n=int(mk.sum()), share=round(float(mk.mean()), 3),
+                         acc_B=round(float((pb[mk] == y[mk]).mean()), 3), acc_A=round(float((pa[mk] == y[mk]).mean()), 3),
+                         fixed_by_A=int(((pb != y) & (pa == y) & mk).sum()), broken_by_A=int(((pb == y) & (pa != y) & mk).sum()),
+                         wF1_B=round(100 * float(f1_score(y[mk], pb[mk], average="weighted")), 1),
+                         wF1_A=round(100 * float(f1_score(y[mk], pa[mk], average="weighted")), 1)))
+    t = pd.DataFrame(rows)
+    name = f"{A.parent.name}-{A.name}_vs_{B.parent.name}-{B.name}"
+    print(f"A = {A}{LF}B = {B}{LF}{t.to_string(index=False)}")
+    t.to_csv(out / f"compare_{name}.csv", index=False, lineterminator=LF)
+    for tag, p in (("A", pa), ("B", pb)):
+        cm = confusion_matrix(y, p, labels=range(len(cls)))
+        pd.DataFrame(cm, index=[f"true_{c}" for c in cls], columns=[f"pred_{c}" for c in cls]).to_csv(
+            out / f"compare_{name}_confusion_{tag}.csv", lineterminator=LF)
+    per = pd.DataFrame({"class": cls, "recall_B": [round(float((pb[y == i] == i).mean()), 3) for i in range(len(cls))],
+                        "recall_A": [round(float((pa[y == i] == i).mean()), 3) for i in range(len(cls))]})
+    print(per.to_string(index=False))
+    per.to_csv(out / f"compare_{name}_recall.csv", index=False, lineterminator=LF)
 
 
 def setup_model(a, df, cls, A="W2"):
@@ -224,6 +274,7 @@ def main() -> None:
     ap.add_argument("--errors", action="store_true")
     ap.add_argument("--attention", action="store_true")
     ap.add_argument("--ablate", action="store_true")
+    ap.add_argument("--compare", nargs=2, metavar=("RUN_A", "RUN_B"))
     ap.add_argument("--out", default="outputs/erc/explain")
     a = ap.parse_args()
     out = Path(a.out)
@@ -240,6 +291,8 @@ def main() -> None:
         ablate(a, df, cls, out)
     if a.attention:
         attention(a, df, cls, out)
+    if a.compare:
+        compare(a, df, cls, out)
 
 
 if __name__ == "__main__":
