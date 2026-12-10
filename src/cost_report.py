@@ -84,19 +84,28 @@ def exist(a, out: Path) -> None:
     rows = [json.loads(line) for line in open(a.costs, encoding="utf-8")]
     c = pd.DataFrame([r for r in rows if not r.get("smoke")])
     c["task"] = c.split.str.extract(r"^(\d_\d)")[0]
-    tune = c[c.stage == "tune"].groupby(["approach", "task"]).gpu_h.sum().rename("tune_gpu_h")
-    train = c[c.stage == "train"].groupby(["approach", "task"]).gpu_h.mean().rename("train_gpu_h_per_run")
-    params = {}
+    spent = c.groupby(["approach", "task"]).gpu_h.sum().rename("all_logged_gpu_h")   # every setup and rerun
+    # one pass of setup v3: the tuning file's trial seconds, the manifests' fold seconds
+    tune, train, params = {}, {}, {}
+    for f in Path(a.exist_runs).glob("*/tuning_*_e5.json"):
+        j = json.load(open(f))
+        task = f.name.split("_")[1] + "_" + f.name.split("_")[2]
+        tune[(f.parent.name, task)] = sum(r["seconds"] for fo in j["folds"].values() for r in fo["trials"]) / 3600
     for man in Path(a.exist_runs).glob("*/*_seed*/manifest.json"):
         m = json.load(open(man))
-        if m.get("folds"):
-            params[(m["approach"], m["task"])] = int(np.mean([f["n_params"] for f in m["folds"].values()]))
-    t = pd.concat([tune, train], axis=1).reset_index()
-    t["params"] = [params.get((r.approach, r.task), np.nan) for r in t.itertuples()]
+        if len(m.get("folds", {})) == 5 and not man.parent.name.endswith("_smoke"):
+            key = (m["approach"], m["task"])
+            train.setdefault(key, []).append(sum(f["seconds"] for f in m["folds"].values()) / 3600)
+            params[key] = int(np.mean([f["n_params"] for f in m["folds"].values()]))
+    keys = sorted(set(tune) | set(train))
+    t = pd.DataFrame([dict(approach=k[0], task=k[1], tune_h=tune.get(k, np.nan),
+                           train_h_per_run=float(np.mean(train[k])) if k in train else np.nan,
+                           seeds=len(train.get(k, [])), params=params.get(k, np.nan)) for k in keys])
+    t = t.merge(spent.reset_index(), on=["approach", "task"], how="left")
     summ = Path(a.exist_results) / "summary.csv"
     if summ.is_file():
         s = pd.read_csv(summ)
-        s = s[(s.subset == "all") & s.hyper.astype(str).str.startswith("tuned")]
+        s = s[(s.subset == "all") & (s.hyper.astype(str) == a.exist_hyper)]
         icm = {(r.approach, r.task): r.icm_soft_norm_ens for r in s.itertuples()}
         t["icm_soft_norm"] = [icm.get((r.approach, r.task), np.nan) for r in t.itertuples()]
         t["vs_C1"] = [round(r.icm_soft_norm - icm[("C1", r.task)], 4) if ("C1", r.task) in icm else np.nan
@@ -138,7 +147,8 @@ def erc(a, out: Path) -> None:
                 js = [json.loads(p.read_text(encoding="utf-8")) for p in f.glob("seed*.json")]
                 rows.append(dict(dataset=dataset, features=ds_dir.name[len(dataset) + 1:-5], run=f.name,
                                  seeds=len([p for p in f.glob("seed*.csv") if re.fullmatch(r"seed\d+\.csv", p.name)]),
-                                 train_s=round(60 * float(np.mean([j["minutes"] for j in js])), 1) if js else 0.0,
+                                 train_s=round(60 * float(np.mean([j["minutes"] for j in js if "minutes" in j])), 1)
+                                 if any("minutes" in j for j in js) else np.nan,
                                  wF1=round(100 * ens_wf1(f), 1)))
     t = pd.DataFrame(rows)
     c1 = {(r.dataset, r.features): r.wF1 for r in t.itertuples() if r.run == "C1_stuned"}
@@ -160,6 +170,7 @@ def main() -> None:
     ap.add_argument("--costs", default="outputs/costs.jsonl")
     ap.add_argument("--exist_runs", default="runs/graphs_v3")
     ap.add_argument("--exist_results", default="results/graphs_v3")
+    ap.add_argument("--exist_hyper", default="tuned+e5", help="the summary.csv rows of setup v3")
     ap.add_argument("--erc_runs", default="runs/erc")
     ap.add_argument("--out", default="results/cost")
     a = ap.parse_args()
