@@ -33,7 +33,10 @@ def seeds(runs: Path, name: str) -> dict:
     for f in [runs / name, runs / f"{name}_rep"]:
         if f.is_dir():
             for c in sorted(f.glob("seed*.csv")):
-                s = int(re.search(r"seed(\d+)", c.name).group(1))
+                m = re.fullmatch(r"seed(\d+)\.csv", c.name)
+                if not m:                      # e.g. seed0_dev.csv (C0x on MELD predicts dev alongside)
+                    continue
+                s = int(m.group(1))
                 require(s not in out, f"{name}: seed {s} only once")
                 out[s] = pd.read_csv(c)
     require(len(out) > 0, f"{runs / name} has seeds")
