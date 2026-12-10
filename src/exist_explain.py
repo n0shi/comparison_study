@@ -12,7 +12,7 @@ loses that much without the part).
 Output: <out>/explain.csv and <out>/ensemble/ (the ensembled predictions).
 
 Usage:
-    python src/exist_explain.py --config config.perun.yaml --runs runs/graphs_v3_explain \\
+    python src/exist_explain.py --config config.perun.yaml --runs runs/graphs_v3_explain runs/graphs_v3 \\
         --out results/graphs_v3_explain
 """
 from __future__ import annotations
@@ -35,23 +35,25 @@ def main() -> None:
     setup_stdout()
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default="config.yaml")
-    ap.add_argument("--runs", default="runs/graphs_v3_explain")
+    ap.add_argument("--runs", nargs="+", default=["runs/graphs_v3_explain", "runs/graphs_v3"],
+                    help="run folders; only runs with ablation files are read")
     ap.add_argument("--out", default="results/graphs_v3_explain")
     ap.add_argument("--n-boot", type=int, default=1000)
     a = ap.parse_args()
     cfg = load_config(a.config)
-    root, out = Path(a.runs), Path(a.out)
+    out = Path(a.out)
     (out / "ensemble").mkdir(parents=True, exist_ok=True)
     groups = {}
-    for d in sorted(root.glob("*/*_seed*")):
+    dirs_all = [d for r in a.runs for d in sorted(Path(r).glob("*/*_seed*"))]
+    for d in dirs_all:
         man = d / "manifest.json"
-        if not man.is_file() or d.name.endswith("_smoke"):
+        if not man.is_file() or d.name.endswith("_smoke") or not list(d.glob("oof_outer_ablate_*.csv")):
             continue
         m = json.load(open(man))
         if len(m["folds"]) != 5:
             continue
         groups.setdefault((m["approach"], m["task"]), []).append(d)
-    require(len(groups) > 0, f"finished --explain runs in {root}")
+    require(len(groups) > 0, f"finished --explain runs in {a.runs}")
     rows = []
     for (appr, task), dirs in sorted(groups.items()):
         gold = ev.load_gold_frame(cfg, task)

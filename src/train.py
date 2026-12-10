@@ -450,8 +450,8 @@ def explain_variants(approach: str) -> dict:
     v = {f"no_{t}": {"nodes": {t: None}} for t in ("field", "speech", "clip", "org")}
     v.update({f"no_{f}": {"nodes": {"field": [j]}} for j, f in enumerate(gw.FIELDS)})
     v["no_TARGET_MESSAGE"] = {"nodes": {"field": [0, 1]}}
-    v["no_rel_member"] = {"rels": {"member"}}               # the hub sees no node
-    if approach not in ("C1", "C5"):
+    if approach not in ("C1", "C5"):                       # C1 / C5 have no edges at all, the hub's included
+        v["no_rel_member"] = {"rels": {"member"}}           # the hub sees no node
         rels = sorted({et[1].removeprefix("rev_") for et in gw.edge_types(False, approach)} - {"member"})
         v.update({f"no_rel_{r}": {"rels": {r}} for r in rels})
         v["no_rel_content"] = {"rels": set(rels)}           # every edge but the hub's
