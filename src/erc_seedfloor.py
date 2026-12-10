@@ -7,6 +7,9 @@ wF1(ensemble of seeds 5-9)|. For each pair A:B the dialogue bootstrap of A − B
 (all seeds) is printed; the difference counts when its interval excludes 0
 AND it is larger than the larger floor of A and B.
 
+With fewer than 10 seeds (seeds 0-4 only) an approach has no floor of its own;
+--floor NAME=VALUE gives it one (the floor its 10-seed run measured).
+
 Usage:
     python src/erc_seedfloor.py --runs runs/erc/iemocap_ours_robertaft_wavlm17_six_test \\
         --approaches W2_tuned C5_tuned --pairs W2_tuned:C5_tuned
@@ -44,6 +47,8 @@ def main() -> None:
     ap.add_argument("--approaches", nargs="+", required=True)
     ap.add_argument("--pairs", nargs="*", default=[], help="A:B = A minus B")
     ap.add_argument("--n-boot", type=int, default=1000)
+    ap.add_argument("--floor", nargs="*", default=[], metavar="NAME=VALUE",
+                    help="the floor of an approach run with fewer than 10 seeds (its 10-seed run's floor)")
     a = ap.parse_args()
     runs = Path(a.runs)
     probs, floors, ref = {}, {}, None
@@ -64,7 +69,8 @@ def main() -> None:
         hi = [s for s in sd if s >= 5]
         f_lo = scores(np.mean([sd[s][pc].to_numpy() for s in lo], 0), y, None)[0] if lo else np.nan
         f_hi = scores(np.mean([sd[s][pc].to_numpy() for s in hi], 0), y, None)[0] if hi else np.nan
-        probs[n], floors[n] = allp, abs(f_lo - f_hi) if lo and hi else np.nan
+        given = dict(f.rsplit("=", 1) for f in a.floor)
+        probs[n], floors[n] = allp, abs(f_lo - f_hi) if lo and hi else float(given.get(n, "nan"))
         print(f"{n:16s} {len(sd):5d} {scores(allp, y, None)[0]:.4f}  {f_lo:.4f}   {f_hi:.4f}  {floors[n]:.4f}")
     y = ref.y.to_numpy()
     dialog = ref.utt_id.str.rsplit("_", n=1).str[0].to_numpy()

@@ -72,8 +72,11 @@ def ctx_inputs(df: pd.DataFrame, tok, max_len: int) -> dict:
     cls_id, sep_id = tok.cls_token_id, tok.sep_token_id
     out = {}
     for _, g in df.sort_values(["dialog", "turn"]).groupby("dialog", sort=False):
+        # IEMOCAP's speaker ids (Ses01F) name the session: the speaker is called by gender instead
+        names = (g.gender.map({"F": "Female", "M": "Male"}) if "gender" in g and g.speaker.str.match(r"Ses\d").all()
+                 else g.speaker)
         toks = [tok(f" {sp}: {tx if str(tx).strip() else '.'}", add_special_tokens=False)["input_ids"]
-                for sp, tx in zip(g.speaker, g.text)]
+                for sp, tx in zip(names, g.text)]
         for i, u in enumerate(g.utt_id):
             tgt = toks[i][:TARGET_MAX]
             budget = max_len - len(tgt) - 6

@@ -39,9 +39,18 @@ session, y, p_*, fold: the labelled utterances of the predicted session, the
 format of erc_train.py), seed<s>.json (epoch history) and, with --save_emb,
 emb_seed<s>.h5 (the pooled fused vector of every utterance of that session).
 
+MELD (--dataset meld; erc_results.md, "C4, C0x on MELD and the contextual text
+on IEMOCAP: plan"): seven classes, one-hot targets (MELD has no votes), the
+inputs of erc_c0x_inputs.py --dataset meld. --test trains on the training split
+(sessions 1-5) and predicts the test split (session 7; the dev split, session 6,
+is predicted too: seed<s>_dev.csv and, with --save_emb, its vectors); --held k
+(1-5) trains on the other training folds and predicts fold k. Runs go to
+runs/erc/meld_c0x_<mods>_seven[_test]. The recipe is unchanged.
+
 Usage (GPU node; HF_HOME with FacebookAI/xlm-roberta-large and
 MCG-NJU/videomae-base, HF_HUB_OFFLINE=1):
     python src/erc_c0x.py --part1-root <vlm_quad dir> --mods t a v --test --seeds 0
+    python src/erc_c0x.py --part1-root <vlm_quad dir> --dataset meld --mods t a --test --seeds 0
 """
 from __future__ import annotations
 
@@ -58,7 +67,8 @@ import pandas as pd
 
 from common import require, setup_stdout
 
-CLASSES = ["neu", "hap", "sad", "ang", "exc", "fru"]
+CLASSES = ["neu", "hap", "sad", "ang", "exc", "fru"]          # IEMOCAP; MELD sets SEVEN in main()
+SEVEN = ["neutral", "joy", "surprise", "anger", "sadness", "disgust", "fear"]
 LF = chr(10)
 STREAM = {"t": "trn", "a": "audio", "v": "video"}
 RECIPE = dict(text_model="FacebookAI/xlm-roberta-large", video_model="MCG-NJU/videomae-base", fusion_d=512,
@@ -86,9 +96,10 @@ class Inputs:
 
     def __init__(self, in_dir: Path, ids: list[str], need_audio: bool):
         self.files, self.where, self.audio = {}, {}, {}
-        for k in range(1, 6):
+        sessions = sorted(int(q.stem[1:]) for q in in_dir.glob("s*.h5"))
+        require(len(sessions) > 0, f"{in_dir} holds s<k>.h5 (run erc_c0x_inputs.py)")
+        for k in sessions:
             p = in_dir / f"s{k}.h5"
-            require(p.is_file(), f"{p} exists (run erc_c0x_inputs.py --session {k})")
             self.files[k] = str(p)
             with h5py.File(p, "r") as h:
                 uids = [s.decode() for s in h["utt_id"][:]]
@@ -237,14 +248,16 @@ def merge_emb(a, mod_tag: str) -> None:
     """feat_c0x<mods>.h5 in the table's row order: every session encoded by a C0x that did not train on it."""
     df = pd.read_csv(a.utts, keep_default_na=False)
     parts = {}
-    srcs = [Path(a.out_root) / f"iemocap_c0x_{mod_tag}_six" / "C0x" / f"emb_seed{a.emb_seed}_held{k}.h5" for k in (1, 2, 3, 4)]
-    srcs.append(Path(a.out_root) / f"iemocap_c0x_{mod_tag}_six_test" / "C0x" / f"emb_seed{a.emb_seed}.h5")
+    name, held = (f"meld_c0x_{mod_tag}_seven", (1, 2, 3, 4, 5)) if a.dataset == "meld" else \
+        (f"iemocap_c0x_{mod_tag}_six", (1, 2, 3, 4))
+    srcs = [Path(a.out_root) / name / "C0x" / f"emb_seed{a.emb_seed}_held{k}.h5" for k in held]
+    srcs.append(Path(a.out_root) / f"{name}_test" / "C0x" / f"emb_seed{a.emb_seed}.h5")
     for p in srcs:
         require(p.is_file(), f"{p} exists (erc_c0x.py --held k / --test with --save_emb, seed {a.emb_seed})")
         with h5py.File(p, "r") as h:
             parts.update(zip((s.decode() for s in h["utt_id"][:]), h["x"][:]))
     missing = sorted(set(df.utt_id) - set(parts))
-    require(not missing, "the five sessions cover the table", found=(len(missing), missing[:3]))
+    require(not missing, "the parts cover the table", found=(len(missing), missing[:3]))
     x = np.stack([parts[u] for u in df.utt_id])
     require(np.isfinite(x.astype(np.float32)).all(), "finite vectors")
     out = Path(a.feat_dir) / f"feat_c0x{mod_tag}.h5"
@@ -263,12 +276,14 @@ def main() -> None:
                     help="write outputs/erc/feat_c0x<mods>.h5: sessions 1-4 from the --held runs, session 5 from "
                          "the --test run, seed --emb_seed (each session encoded by a model that did not train on it)")
     ap.add_argument("--emb_seed", type=int, default=0)
-    ap.add_argument("--feat_dir", default="outputs/erc")
-    ap.add_argument("--utts", default="outputs/erc/iemocap_utterances_official.csv")
-    ap.add_argument("--inputs", default="outputs/erc/c0x_inputs")
+    ap.add_argument("--dataset", default="iemocap", choices=["iemocap", "meld"])
+    ap.add_argument("--feat_dir", default=None)
+    ap.add_argument("--utts", default=None)
+    ap.add_argument("--inputs", default=None)
     ap.add_argument("--mods", nargs="+", default=["t", "a", "v"], choices=["t", "a", "v"])
     ap.add_argument("--test", action="store_true", help="train on sessions 1-4, predict session 5 (the test set)")
-    ap.add_argument("--held", type=int, choices=[1, 2, 3, 4], help="train on the other sessions of 1-4, predict this one")
+    ap.add_argument("--held", type=int, choices=[1, 2, 3, 4, 5],
+                    help="train on the other sessions of 1-4 (MELD: training folds 1-5), predict this one")
     ap.add_argument("--seeds", type=int, nargs="+", default=[0])
     ap.add_argument("--save_emb", action="store_true")
     ap.add_argument("--epochs", type=int, default=0, help="smoke: override the recipe's 30 epochs")
@@ -277,6 +292,15 @@ def main() -> None:
     ap.add_argument("--out_root", default="runs/erc")
     ap.add_argument("--tag", default="")
     a = ap.parse_args()
+    global CLASSES
+    meld = a.dataset == "meld"
+    if meld:
+        CLASSES = SEVEN
+    setup = "seven" if meld else "six"
+    a.utts = a.utts or ("outputs/erc/meld_utterances.csv" if meld else "outputs/erc/iemocap_utterances_official.csv")
+    a.inputs = a.inputs or ("outputs/erc/c0x_inputs_meld" if meld else "outputs/erc/c0x_inputs")
+    a.feat_dir = a.feat_dir or ("outputs/erc/meld" if meld else "outputs/erc")
+    require(meld or a.held != 5, "IEMOCAP: --held 1-4 (session 5 is the test set)")
     mod_tag = "".join(m for m in ("t", "a", "v") if m in a.mods)
     if a.merge_emb:
         return merge_emb(a, mod_tag)
@@ -304,11 +328,13 @@ def main() -> None:
     streams = [STREAM[m] for m in ("t", "a", "v") if m in a.mods]
 
     df = pd.read_csv(a.utts, keep_default_na=False)
-    df["y"] = df["six"].map({c: i for i, c in enumerate(CLASSES)}).fillna(-1).astype(int)
-    fit_sessions = [1, 2, 3, 4] if a.test else [s for s in (1, 2, 3, 4) if s != a.held]
-    pred_session = 5 if a.test else a.held
+    df["y"] = df[setup].map({c: i for i, c in enumerate(CLASSES)}).fillna(-1).astype(int)
+    train_s = [1, 2, 3, 4, 5] if meld else [1, 2, 3, 4]
+    fit_sessions = train_s if a.test else [s for s in train_s if s != a.held]
+    pred_session = (7 if meld else 5) if a.test else a.held
+    extra_sessions = [6] if (meld and a.test) else []          # MELD's dev split, predicted with the test run
     pool = df[df.session.isin(fit_sessions)]
-    pred = df[df.session == pred_session].reset_index(drop=True)
+    pred = df[df.session.isin([pred_session] + extra_sessions)].reset_index(drop=True)
     inp = Inputs(Path(a.inputs), pool.utt_id.tolist() + pred.utt_id.tolist(), "audio" in streams)
     tok = AutoTokenizer.from_pretrained(R["text_model"])
     vp = VideoMAEImageProcessor.from_pretrained(R["video_model"])
@@ -352,7 +378,7 @@ def main() -> None:
     def to_dev(b):
         return {k: v.to(device, non_blocking=True) for k, v in b.items()}
 
-    out_dir = Path(a.out_root) / (f"iemocap_c0x_{mod_tag}_six" + ("_test" if a.test else "")) / f"C0x{a.tag}"
+    out_dir = Path(a.out_root) / (f"{a.dataset}_c0x_{mod_tag}_{setup}" + ("_test" if a.test else "")) / f"C0x{a.tag}"
     out_dir.mkdir(parents=True, exist_ok=True)
 
     for seed in a.seeds:
@@ -466,18 +492,24 @@ def main() -> None:
                                             collate_fn=collate, num_workers=a.num_workers)
         pp, emb, _ = predict(dl_pr)
         require(np.isfinite(pp).all(), "finite predictions")
-        lab = pred.y.to_numpy() >= 0
-        res = pd.DataFrame(pp[lab], columns=[f"p_{c}" for c in CLASSES])
-        res.insert(0, "utt_id", pred.utt_id.to_numpy()[lab])
-        res.insert(1, "session", pred_session)
-        res.insert(2, "y", pred.y.to_numpy()[lab])
-        res["fold"] = pred_session
-        res.to_csv(out_dir / f"{stem}.csv", index=False, float_format="%.5f", lineterminator=LF)
-        info = dict(streams=streams, recipe=R, seed=seed, fit_sessions=fit_sessions, pred_session=pred_session,
-                    n_train=len(tr), n_val=len(va), best_epoch=best_ep, history=hist,
+        info = dict(streams=streams, recipe=R, seed=seed, dataset=a.dataset, fit_sessions=fit_sessions,
+                    pred_session=pred_session, n_train=len(tr), n_val=len(va), best_epoch=best_ep, history=hist,
                     minutes=round((time.time() - t_seed) / 60, 1))
-        if not a.test:    # session 5 is the test set: its score is read with erc_seedfloor.py, not here
-            info["held_wF1"] = float(f1_score(res.y, pp[lab].argmax(1), average="weighted"))
+        for sess, suffix in [(pred_session, "")] + [(e, "_dev") for e in extra_sessions]:
+            lab = (pred.y.to_numpy() >= 0) & (pred.session.to_numpy() == sess)
+            res = pd.DataFrame(pp[lab], columns=[f"p_{c}" for c in CLASSES])
+            res.insert(0, "utt_id", pred.utt_id.to_numpy()[lab])
+            res.insert(1, "session", sess)
+            res.insert(2, "y", pred.y.to_numpy()[lab])
+            res["fold"] = sess
+            res.to_csv(out_dir / f"{stem}{suffix}.csv", index=False, float_format="%.5f", lineterminator=LF)
+            if suffix == "_dev":
+                info["dev_wF1"] = float(f1_score(res.y, pp[lab].argmax(1), average="weighted"))
+                print(f"seed {seed}: dev wF1 {info['dev_wF1']:.4f}", flush=True)
+        res = pd.read_csv(out_dir / f"{stem}.csv")
+        if not a.test:    # the test set's score is read with erc_seedfloor.py, not here
+            info["held_wF1"] = float(f1_score(res.y, res[[f"p_{c}" for c in CLASSES]].to_numpy().argmax(1),
+                                              average="weighted"))
             print(f"seed {seed}: held session {pred_session} wF1 {info['held_wF1']:.4f}")
         (out_dir / f"{stem}.json").write_text(json.dumps(info, indent=1) + LF, encoding="utf-8")
         if a.save_emb:

@@ -19,8 +19,16 @@ Output: <out_dir>/s<k>.h5 with utt_id, video_jpeg (16 per utterance,
 variable-length uint8), audio (concatenated tokens, float16) and audio_len.
 The frames never leave the cluster.
 
+MELD (--dataset meld, sessions 1-7 of outputs/erc/meld_utterances.csv): each
+utterance has its own clip (MELD.Raw mp4, one camera, no split screen), so the
+16 frames are spread evenly over the clip's decoded frames (PyAV), the whole
+frame resized to a short side of 224 and centre-cropped to 224 x 224; a clip
+that is missing or cannot be decoded gets 16 black frames (counted). Audio:
+WavLM layer --layer (16 for MELD, chosen by its probe) over the utterance wav.
+
 Usage (GPU node; HF_HOME with microsoft/wavlm-large, HF_HUB_OFFLINE=1):
     python src/erc_c0x_inputs.py --session 1      # ... 5
+    python src/erc_c0x_inputs.py --dataset meld --layer 16 --session 1   # ... 7
     python src/erc_c0x_inputs.py --session 1 --max_dialogs 1 --out_dir outputs/erc/c0x_inputs_smoke
 """
 from __future__ import annotations
@@ -93,6 +101,46 @@ def video_frames(g: pd.DataFrame, avi: str, left: np.ndarray, quality: int) -> d
     return out
 
 
+def crop224(img: np.ndarray) -> np.ndarray:
+    """RGB (H, W, 3) -> short side 224, centre crop 224 x 224."""
+    import cv2
+    h, w = img.shape[:2]
+    sc = SIZE / min(h, w)
+    r = cv2.resize(img, (max(SIZE, int(round(w * sc))), max(SIZE, int(round(h * sc)))), interpolation=cv2.INTER_AREA)
+    y0, x0 = (r.shape[0] - SIZE) // 2, (r.shape[1] - SIZE) // 2
+    return r[y0:y0 + SIZE, x0:x0 + SIZE]
+
+
+def clip_frames(mp4: str, quality: int) -> list[bytes] | None:
+    """MELD: 16 JPEGs spread evenly over the clip's frames, or None if it cannot be read."""
+    import av
+    import cv2
+    try:
+        with av.open(mp4) as c:
+            if not c.streams.video:
+                return None
+            fr = [f.to_ndarray(format="rgb24") for f in c.decode(video=0)]
+    except Exception:          # a missing or broken clip: black frames, counted by the caller
+        return None
+    if not fr:
+        return None
+    pick = np.clip(((np.arange(N_FRAMES) + 0.5) * len(fr) / N_FRAMES).astype(int), 0, len(fr) - 1)
+    out = []
+    for i in pick:
+        ok, buf = cv2.imencode(".jpg", cv2.cvtColor(crop224(fr[i]), cv2.COLOR_RGB2BGR),
+                               [cv2.IMWRITE_JPEG_QUALITY, quality])
+        require(ok, f"JPEG encoding of {mp4} frame {i}")
+        out.append(buf.tobytes())
+    return out
+
+
+def cv2_black(quality: int) -> bytes:
+    import cv2
+    ok, buf = cv2.imencode(".jpg", np.zeros((SIZE, SIZE, 3), np.uint8), [cv2.IMWRITE_JPEG_QUALITY, quality])
+    require(ok, "JPEG encoding of a black frame")
+    return buf.tobytes()
+
+
 def block_mean(h: np.ndarray, max_tok: int) -> np.ndarray:
     """(T, d) -> (<= max_tok, d): means over consecutive blocks of about 10 frames (0.2 s)."""
     n = int(min(max_tok, max(1, int(np.ceil(len(h) / 10)))))
@@ -103,14 +151,19 @@ def block_mean(h: np.ndarray, max_tok: int) -> np.ndarray:
 def main() -> None:
     setup_stdout()
     ap = argparse.ArgumentParser()
-    ap.add_argument("--utts", default="outputs/erc/iemocap_utterances_official.csv")
-    ap.add_argument("--session", type=int, required=True, choices=[1, 2, 3, 4, 5])
+    ap.add_argument("--dataset", default="iemocap", choices=["iemocap", "meld"])
+    ap.add_argument("--utts", default=None)
+    ap.add_argument("--session", type=int, required=True, choices=[1, 2, 3, 4, 5, 6, 7])
     ap.add_argument("--wavlm", default="microsoft/wavlm-large")
     ap.add_argument("--layer", type=int, default=17)
     ap.add_argument("--quality", type=int, default=90)
     ap.add_argument("--max_dialogs", type=int, default=0, help="smoke: only this many dialogues")
-    ap.add_argument("--out_dir", default="outputs/erc/c0x_inputs")
+    ap.add_argument("--out_dir", default=None)
     a = ap.parse_args()
+    meld = a.dataset == "meld"
+    a.utts = a.utts or ("outputs/erc/meld_utterances.csv" if meld else "outputs/erc/iemocap_utterances_official.csv")
+    a.out_dir = a.out_dir or ("outputs/erc/c0x_inputs_meld" if meld else "outputs/erc/c0x_inputs")
+    require(meld or a.session <= 5, "IEMOCAP has sessions 1-5")
 
     import soundfile as sf
     import torch
@@ -119,19 +172,30 @@ def main() -> None:
 
     df = pd.read_csv(a.utts, keep_default_na=False)
     df = df[df.session == a.session].reset_index(drop=True)
-    require(len(df) > 0 and (df.avi != "").all() and (df.wav != "").all(), "the session's utterances with wav and avi")
+    vcol = "mp4" if meld else "avi"
+    require(len(df) > 0 and (meld or (df[vcol] != "").all()) and (df.wav != "").all(),
+            f"the session's utterances with wav and {vcol} (MELD: a missing clip gets black frames)")
     if a.max_dialogs:
-        df = df[df.avi.isin(sorted(set(df.avi))[:a.max_dialogs])].reset_index(drop=True)
-    left = speaker_left(df)
+        df = df[df.dialog.isin(sorted(set(df.dialog))[:a.max_dialogs])].reset_index(drop=True)
+    left = None if meld else speaker_left(df)
 
     fe = AutoFeatureExtractor.from_pretrained(a.wavlm)
     wavlm = WavLMModel.from_pretrained(a.wavlm).to(device).eval()
     require(a.layer <= wavlm.config.num_hidden_layers, "layer within WavLM", found=a.layer)
 
     t0 = time.time()
-    video, audio = {}, {}
-    for di, (avi, g) in enumerate(df.groupby("avi", sort=True)):
-        video.update(video_frames(g, avi, left[g.index.to_numpy()], a.quality))
+    video, audio, black = {}, {}, []
+    black_jpg = cv2_black(a.quality) if meld else None
+    for di, (avi, g) in enumerate(df.groupby("dialog" if meld else "avi", sort=True)):
+        if meld:
+            for u, mp4 in zip(g.utt_id, g.mp4):
+                fr = clip_frames(mp4, a.quality) if mp4 else None
+                if fr is None:
+                    black.append(u)
+                    fr = [black_jpg] * N_FRAMES
+                video[u] = fr
+        else:
+            video.update(video_frames(g, avi, left[g.index.to_numpy()], a.quality))
         for u, wp in zip(g.utt_id, g.wav):
             w, sr = sf.read(wp, dtype="float32")
             require(sr == SR, "16 kHz wavs", found=(wp, sr))
@@ -141,7 +205,8 @@ def main() -> None:
             with torch.no_grad():
                 hs = wavlm(b["input_values"], output_hidden_states=True).hidden_states[a.layer][0]
             audio[u] = block_mean(hs.float().cpu().numpy(), MAX_TOK)
-        print(f"{di + 1} {Path(avi).name}: {len(g)} utterances ({time.time() - t0:.0f} s)", flush=True)
+        if not meld or (di + 1) % 100 == 0:
+            print(f"{di + 1} {Path(avi).name}: {len(g)} utterances ({time.time() - t0:.0f} s)", flush=True)
 
     ids = df.utt_id.tolist()
     require(set(ids) == set(video) == set(audio), "video and audio for every utterance")
@@ -161,7 +226,8 @@ def main() -> None:
         h.create_dataset("audio_len", data=lens)
         h.attrs.update(n_frames=N_FRAMES, size=SIZE, wavlm=a.wavlm, layer=a.layer, max_tok=MAX_TOK)
     print(f"-> {out}/s{a.session}.h5: {len(ids)} utterances, audio tokens {lens.min()}-{lens.max()} "
-          f"(mean {lens.mean():.1f}), speaker on the left {left.mean():.2f}")
+          f"(mean {lens.mean():.1f})" + (f", black frames for {len(black)} clips {black[:5]}" if meld else
+                                         f", speaker on the left {left.mean():.2f}"))
 
 
 if __name__ == "__main__":

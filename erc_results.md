@@ -1139,3 +1139,35 @@ counts).
     encoder it helps on dev (+1.9 for the encoder, +2.5 for C1) and keeps +0.8
     on test, not significant; a graph or a BiGRU adds nothing on top of it. Every
     model of both text versions lies at 64.5-65.3 on test.
+
+## C4 on both datasets, C0x on MELD and the contextual text on IEMOCAP: plan (written 2026-12-10, before their runs)
+
+**Seeds from now on: 5 (seeds 0-4), the user's decision.** Five seeds have no floor
+of their own (|seeds 0-4 − seeds 5-9|), so each approach keeps the floor its
+10-seed run measured on the same dataset (`_stuned`, `erc_seedfloor.py --floor`);
+an approach without a 10-seed run (C0x, C4) is read by its interval only.
+"Counts" as before: the interval excludes 0 and the difference exceeds the larger
+floor.
+
+- **C4** (EXIST's kNN vote, no network; `src/erc_c4.py`, deterministic): t a
+  vectors (robertaft + WavLM), k in {5, 10, 20, 50} and the prior weight m in
+  {0, 1, 5} chosen on dev (IEMOCAP leave one session out on 1-4; MELD the dev
+  split, the training split as the pool), the test predicted once. Read: C4 −
+  C1 and C4 − W2 on each dataset.
+- **C0x on MELD** (`src/erc_c0x_inputs.py --dataset meld`, `src/erc_c0x.py
+  --dataset meld`): the part-1 recipe unchanged; video = 16 frames spread over
+  each utterance's own clip, the whole frame, short side 224 and centre crop
+  (MELD's clips show one camera, not a split screen; a missing clip gets black
+  frames); audio = WavLM layer 16 tokens; seven classes, one-hot targets. Variants
+  t a v and t a, seeds 0-4, trained on the training split, test predicted once
+  (dev predicted alongside). Read: C0x t a − C1, C0x t a v − C0x t a (the video).
+  Then the context step, as on IEMOCAP: the C0x t a vector (training folds out of
+  fold, `--held 1-5`, seed 0; dev and test from the test run of seed 0) as the
+  node feature of C1, C2, C5 and W2 with their searched trials, 5 seeds: W2 − C1,
+  W2 − C2, W2 − C5, and each against its counterpart on our features.
+- **Contextual text on IEMOCAP** (`erc_text_finetune.py --context both`, out of
+  fold by session as robertaft; speakers named Female / Male, as the release's ids
+  name the session): C1, C5, W2, B1 with robertactx, their searched trials
+  unchanged, 5 seeds on test (3 on dev). Read: C1ctx − C1 (context inside the
+  encoder), W2ctx − W2, C5ctx − C5, and W2ctx − C1ctx, C5ctx − C1ctx (does a
+  graph or a BiGRU add anything on top).

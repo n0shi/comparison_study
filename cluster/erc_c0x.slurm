@@ -20,6 +20,10 @@
 #     sbatch cluster/erc_c0x.slurm
 #     MODE=held sbatch --array=1-4 cluster/erc_c0x.slurm    # t a, seed 0, held session = task id:
 #                                                           # out-of-fold vectors for erc_c0x.py --merge_emb
+# MELD (DATASET=meld; inputs from DATASET=meld erc_c0x_inputs.slurm): tasks 0-9 = t a v / t a,
+# seeds 0-4; MODE=held --array=1-5 (the five training folds):
+#     DATASET=meld sbatch --array=0-9 cluster/erc_c0x.slurm
+#     DATASET=meld MODE=held sbatch --array=1-5 cluster/erc_c0x.slurm
 PART1_ROOT=/mnt/project/perun2601420/vlm_quad/vlm_quad
 VARIANTS=("t a v" "t a" "t v")
 V=${VARIANTS[$((SLURM_ARRAY_TASK_ID / 5))]}
@@ -31,7 +35,8 @@ if [ "${MODE:-}" = held ]; then
     set -euo pipefail
     cd "$SLURM_SUBMIT_DIR"
     echo "held session ${SLURM_ARRAY_TASK_ID}: mods t a, seed 0"
-    exec python src/erc_c0x.py --part1-root "$PART1_ROOT" --mods t a --held "$SLURM_ARRAY_TASK_ID" --seeds 0 --save_emb
+    exec python src/erc_c0x.py --part1-root "$PART1_ROOT" --dataset "${DATASET:-iemocap}" --mods t a \
+        --held "$SLURM_ARRAY_TASK_ID" --seeds 0 --save_emb
 fi
 export PATH="/mnt/home/rupyke723/miniconda3/envs/exist_vt/bin:$PATH"
 export HF_HOME=/mnt/home/rupyke723/.cache/huggingface
@@ -43,5 +48,6 @@ if [ -n "${SMOKE:-}" ]; then
     python src/erc_c0x.py --part1-root "$PART1_ROOT" --mods $V --test --seeds "$SEED" \
         --epochs 3 --max_train 64 --tag _smoke --save_emb
 else
-    python src/erc_c0x.py --part1-root "$PART1_ROOT" --mods $V --test --seeds "$SEED" --save_emb
+    python src/erc_c0x.py --part1-root "$PART1_ROOT" --dataset "${DATASET:-iemocap}" --mods $V --test \
+        --seeds "$SEED" --save_emb
 fi

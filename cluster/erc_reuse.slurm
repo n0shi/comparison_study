@@ -13,6 +13,9 @@
 #     LIST=mocap_dev sbatch --array=0-1 cluster/erc_reuse.slurm
 #     LIST=mocap_test MOCAP=stat sbatch --array=0-16 cluster/erc_reuse.slurm   # MOCAP = dev's choice
 #     LIST=meld_ctx sbatch --array=0-3 cluster/erc_reuse.slurm
+#     LIST=iemocap_ctx N_SEEDS=5 sbatch --array=0-3 cluster/erc_reuse.slurm
+#     LIST=meld_c0x N_SEEDS=5 sbatch --array=0-3 cluster/erc_reuse.slurm
+# N_SEEDS: test seeds 0..N-1 (default 10)
 export PATH="/mnt/home/rupyke723/miniconda3/envs/exist_vt/bin:$PATH"
 set -euo pipefail
 cd "$SLURM_SUBMIT_DIR"
@@ -33,7 +36,15 @@ meld_ctx)
     DATASET=meld
     CONFIGS=()
     for A in C1 C5 W2 B4; do CONFIGS+=("$A|--text robertactx|_ctx|both"); done ;;
-*)  echo "LIST must be mocap_dev, mocap_test or meld_ctx"; exit 1 ;;
+iemocap_ctx)
+    DATASET=iemocap
+    CONFIGS=()
+    for A in C1 C5 W2 B1; do CONFIGS+=("$A|--text robertactx|_ctx|both"); done ;;
+meld_c0x)
+    DATASET=meld
+    CONFIGS=()
+    for A in C1 C2 C5 W2; do CONFIGS+=("$A|--text c0xta --audio none|_c0x|test"); done ;;
+*)  echo "LIST must be mocap_dev, mocap_test, meld_ctx, iemocap_ctx or meld_c0x"; exit 1 ;;
 esac
 IFS="|" read -r A EXTRA SUF WHAT <<< "${CONFIGS[${SLURM_ARRAY_TASK_ID}]}"
 case "$DATASET" in iemocap) L=17 ;; meld) L=$(cat outputs/erc/meld/wavlm_layer.txt) ;; esac
@@ -41,4 +52,4 @@ echo "task ${SLURM_ARRAY_TASK_ID} of ${#CONFIGS[@]}: $DATASET $A [$EXTRA] $SUF $
 FLAGS=()
 case "$WHAT" in dev) FLAGS=(--dev --no_test) ;; both) FLAGS=(--dev) ;; test) FLAGS=() ;; esac
 python src/erc_search.py --dataset "$DATASET" --approach "$A" --wavlm_layer "$L" --reuse --extra "$EXTRA" \
-    --suffix "$SUF" "${FLAGS[@]}"
+    --suffix "$SUF" --n_test_seeds "${N_SEEDS:-10}" "${FLAGS[@]}"

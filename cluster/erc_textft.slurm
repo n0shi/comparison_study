@@ -15,6 +15,9 @@
 #     SMOKE=1 sbatch --array=1 --time=0:20:00 cluster/erc_textft.slurm   # 1 epoch, outputs/erc/ft_smoke
 #     sbatch cluster/erc_textft.slurm
 # then (login node): python src/erc_text_finetune.py --merge
+# CONTEXT=1: past, future and speaker names (EmoBERTa's input, --context both, 512 tokens)
+#     CONTEXT=1 sbatch cluster/erc_textft.slurm
+# then: python src/erc_text_finetune.py --merge --out_dir outputs/erc/ft_roberta_ctx --feat_name robertactx
 export PATH="/mnt/home/rupyke723/miniconda3/envs/exist_vt/bin:$PATH"
 export HF_HOME=/mnt/home/rupyke723/.cache/huggingface
 export HF_HUB_OFFLINE=1
@@ -22,6 +25,9 @@ set -euo pipefail
 cd "$SLURM_SUBMIT_DIR"
 if [ -n "${SMOKE:-}" ]; then
     python src/erc_text_finetune.py --held "$SLURM_ARRAY_TASK_ID" --epochs 1 --out_dir outputs/erc/ft_smoke
+elif [ -n "${CONTEXT:-}" ]; then
+    python src/erc_text_finetune.py --held "$SLURM_ARRAY_TASK_ID" --context both --max_len 512 \
+        --out_dir outputs/erc/ft_roberta_ctx
 else
     python src/erc_text_finetune.py --held "$SLURM_ARRAY_TASK_ID"
 fi

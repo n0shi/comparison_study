@@ -83,6 +83,7 @@ def main() -> None:
     ap.add_argument("--extra", default="", help="--reuse: more erc_train.py arguments, one string")
     ap.add_argument("--suffix", default="", help="--reuse: appended to the run tags")
     ap.add_argument("--dev", action="store_true", help="--reuse: also 3 seeds on dev")
+    ap.add_argument("--n_test_seeds", type=int, default=10, help="--reuse: seeds 0..n-1 on test")
     a = ap.parse_args()
     setup = "seven" if a.dataset == "meld" else "six"
     base = ["--approach", a.approach, "--features", "ours", "--dataset", a.dataset, "--setup", setup, "--text", a.text,
@@ -98,7 +99,7 @@ def main() -> None:
         if a.dev:
             subprocess.run([*cmd, "--seeds", "0", "1", "2", "--tag", f"_sdev{a.suffix}"], check=True)
         if not a.no_test:
-            subprocess.run([*cmd, "--seeds", *map(str, range(10)), "--tag", f"_stuned{a.suffix}", "--test",
+            subprocess.run([*cmd, "--seeds", *map(str, range(a.n_test_seeds)), "--tag", f"_stuned{a.suffix}", "--test",
                             "--save_models"], check=True)
         return
     rows = []
