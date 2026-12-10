@@ -1048,3 +1048,94 @@ dialogues (`feat_robertactx.h5`).
   Read: C1ctx − C1 (context inside the encoder), W2ctx − W2, and W2ctx − C1ctx,
   C5ctx − C1ctx (does a graph or a BiGRU add anything on top). Counting rule as
   always.
+
+## MoCap as a modality, and a contextual text encoder for MELD: results (2026-12-10)
+
+Jobs 204554-204557 (MoCap), 204558 (contextual text), 204604 (MoCap choice),
+204610 (MELD runs; 204605 failed at the start: `--text robertactx` was not yet
+accepted by erc_train.py, fixed in 95c3038), 204620 (MoCap test). No failures
+otherwise.
+
+**MoCap vectors.** 10 039 utterances, 9 949 with MoCap (session 5: 2 080 of 2 170),
+mean 4.4 s (132 frames at 30 per second). Probes, dev (logistic regression, leave
+one session out on 1-4, 5 758 labelled utterances; weighted F1):
+
+| features | all | wearer speaks | wearer listens |
+|---|---|---|---|
+| MoCap face (993) | 32.3 | 32.0 | 32.6 |
+| MoCap head (39) | 28.6 | 28.5 | 26.4 |
+| MoCap hands (111) | 26.5 | 25.8 | 25.6 |
+| MoCap all, stat (1137) | 32.8 | 33.0 | 32.4 |
+| MoCap TCN, out of fold (its own head, per held session) | 32.6-39.5 | 32.4-43.4 | 31.7-36.7 |
+| audio WavLM layer 17 | 52.8 | 54.0 | 51.6 |
+| text robertaft | 41.9 | 42.3 | 41.8 |
+
+The text probe is low because each session's text vectors come from a different
+fine-tuned model (out of fold), so a linear probe trained on three of them does not
+transfer to the fourth; the networks below are the reference for text, not this
+probe. The MoCap vectors are not fitted per session (stat) or are fitted on the
+same sessions as the probe's training part (TCN) and do not have this problem.
+
+**Choice (dev, W2 with t a m, 3 seeds):** tcn 63.0, stat 62.9 -> tcn. (W2 with t a
+had 65.6 on dev with the same trial.)
+
+**Test, 10 seeds, the searched trials unchanged** (floors in brackets):
+
+| | t a (`_stuned`) | t a m (tcn) | difference |
+|---|---|---|---|
+| C1 | 62.5 (0.1) | 63.7 (0.1) | +0.012 [−0.016, +0.043] |
+| C5 | 68.9 (0.1) | **69.9** (0.7) | +0.010 [−0.007, +0.027] |
+| W2 | 69.5 (0.9) | 69.6 (1.1) | +0.001 [−0.016, +0.018] |
+| B1 | 70.2 (0.5) | 69.5 (0.0) | −0.007 [−0.029, +0.014] |
+
+W2 (t a m) − C1 (t a m) +0.059, counts; W2 (t a m) − C5 (t a m) −0.003.
+
+Per modality, test, 10 seeds:
+
+| | t | a | m | t m | a m | t a | t a m |
+|---|---|---|---|---|---|---|---|
+| C1 | 55.0 | 56.2 | 37.3 | 58.8 | 60.3 | 62.5 | 63.7 |
+| W2 | 63.1 | 64.4 | 44.0 | 65.3 | 65.2 | 69.5 | 69.6 |
+
+Adding m to one modality: C1 t m − t +0.038 **counts**, C1 a m − a +0.041 **counts**;
+W2 t m − t +0.022 [−0.001, +0.043] (floor 0.028), W2 a m − a +0.008.
+
+Body parts (W2, t a + one MoCap group, stat, test): face +0.002, head −0.011
+[−0.030, +0.009], hands **−0.015, counts** (floor 0.009). By who wears the
+markers (W2 t a m − W2 t a, dialogue bootstrap per subset): wearer speaks (841)
++0.013 [−0.014, +0.037], wearer listens (781) −0.012 [−0.038, +0.014]; C1: +0.013
+and +0.008, both intervals include 0.
+
+61. **MoCap carries emotion, but nothing that text and audio together lack.** Alone
+    it is weak (37-44 on test, the face the strongest part), next to one other
+    modality it adds about 4 points (counts for C1), and next to text and audio it
+    adds 0-1 points, never reliably, for any model. The best single number is now
+    C5 with t a m, 69.9, within the noise of B1 70.2 and W2 69.5.
+62. **The listener's face is as informative as the speaker's** in the probes (32.6
+    against 32.0): in IEMOCAP's scenes both actors carry the scene's emotion. In
+    the network the MoCap tends to help when the wearer speaks and to hurt when
+    the wearer listens (+1.3 / −1.2), but neither is significant.
+63. **The hands hurt** (−1.5, counts) and the head does not help: of the body, only
+    the face carries anything the network can use on top of text and audio.
+64. The graph's lead over no edges stays with the third modality (W2 − C1 +5.9,
+    counts), and the graph still equals the BiGRU (−0.3).
+
+**Contextual text, MELD.** The encoder itself (weighted F1 of its head): out of
+fold over the training folds 64.5-66.6 per fold against 62.8-66.6 per utterance;
+dev 63.9 against 62.1 (+1.9; EmoBERTa reported +2.1 on test). Inputs: 195 tokens
+on average, at most 510.
+
+| test, 10 seeds | per-utterance text | contextual text | difference | dev (3 seeds) |
+|---|---|---|---|---|
+| C1 | 64.5 (0.0) | 65.3 (0.7) | +0.008 [−0.009, +0.024] | 63.3 -> 65.8 |
+| C5 | 65.0 (0.1) | 64.6 (0.3) | −0.003 [−0.021, +0.011] | 66.2 -> 66.0 |
+| W2 | 64.9 (0.6) | 64.9 (0.2) | −0.000 [−0.017, +0.017] | 65.6 -> 66.6 |
+| B4 | 65.2 (0.4) | 65.3 (0.1) | +0.001 [−0.015, +0.016] | 66.6 -> 66.8 |
+
+With the contextual text: W2 − C1 −0.004, C5 − C1 −0.007, B4 − C1 −0.001 (none
+counts).
+
+65. **On MELD context does not help on test wherever it is put.** Inside the text
+    encoder it helps on dev (+1.9 for the encoder, +2.5 for C1) and keeps +0.8
+    on test, not significant; a graph or a BiGRU adds nothing on top of it. Every
+    model of both text versions lies at 64.5-65.3 on test.
