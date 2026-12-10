@@ -1171,3 +1171,55 @@ floor.
   unchanged, 5 seeds on test (3 on dev). Read: C1ctx − C1 (context inside the
   encoder), W2ctx − W2, C5ctx − C5, and W2ctx − C1ctx, C5ctx − C1ctx (does a
   graph or a BiGRU add anything on top).
+
+## C4 on both datasets, C0x on MELD and the contextual text on IEMOCAP: results (2026-12-10)
+
+Jobs 204949 (C4), 204950 (contextual text, IEMOCAP), 204951 (MELD C0x inputs;
+black frames for 2 clips: train_dia125_utt3, dev_dia110_utt7), 204952 / 204953
+(C0x on MELD), 205023 / 205036 (networks on the new features). No failures.
+Five seeds, floors from the 10-seed runs (the plan above).
+
+**C4** (dev chose k 10, m 1 on IEMOCAP; k 20, m 0 on MELD): test IEMOCAP 55.8, MELD
+63.4. C4 − C1: IEMOCAP −0.067 **counts**, MELD −0.011 [−0.023, +0.001]; C4 − W2:
+IEMOCAP −0.137 **counts**, MELD −0.015 **counts**.
+
+**Contextual text, IEMOCAP.** The encoder itself, out of fold (held-session
+weighted F1, sessions 1-4): 62.4 / 69.9 / 67.0 / 61.5 against 51.6 / 55.8 / 53.6 /
+50.8 per utterance (+11 to +14; EmoBERTa +12.5); 502 tokens per input on average
+(IEMOCAP's dialogues fill the 512).
+
+| test | per-utterance text (10 seeds) | contextual text (5 seeds) | difference |
+|---|---|---|---|
+| C1 | 62.5 | **73.9** | +0.114 [+0.064, +0.175] **counts** |
+| C5 | 68.9 | 73.0 | +0.042 [−0.005, +0.096] |
+| W2 | 69.5 | **74.2** | +0.047 [+0.011, +0.085] **counts** |
+| B1 | 70.2 | **74.9** | +0.046 [+0.005, +0.093] **counts** |
+
+With the contextual text: W2 − C1 +0.003 [−0.020, +0.023], C5 − C1 −0.009, B1 − C1
++0.010 [−0.005, +0.024], W2 − C5 +0.011, B1 − W2 +0.007 (none counts). Dev (3
+seeds): C1 65.7, C5 65.5, W2 66.2, B1 65.7.
+
+**C0x on MELD** (test, 5 seeds; dev 57-59 per seed): t a 60.6, t a v 60.2. C0x t a −
+C1 −0.040 **counts**; the video −0.003 [−0.011, +0.005]. Held training folds
+(seed 0, t a): 57.4 / 57.4 / 61.0 / 60.4 / 57.1. On the C0x t a vectors (5 seeds):
+C1 60.6, C2 60.4, C5 61.1, W2 60.7; W2 − C1 +0.002, W2 − C2 +0.004, W2 − C5 −0.003,
+C5 − C1 +0.005 (none counts); each 3.9-4.5 points below its counterpart on our
+features (all count).
+
+66. **Context inside the text encoder is the largest gain of the study on
+    IEMOCAP**: +11.4 for the network without edges, which reaches 73.9, and every
+    model lands at 73-75 (best B1 74.9, above MultiEMO's reported 72.8, on our
+    stricter protocol). It is the dialogue context that matters, not where it is
+    modelled: once the text encoder has read the neighbours, a graph or a BiGRU
+    adds nothing reliable (W2 − C1 +0.3, B1 − C1 +1.0).
+67. **On MELD the same encoder keeps +0.8 on test (n.s.)**, so the two datasets
+    differ in how much the dialogue decides, as EmoBERTa found (+12.5 against +2.1).
+68. **C4, the kNN vote without a network, is the weakest approach** (IEMOCAP 55.8,
+    MELD 63.4): similar utterances of other dialogues are a poor substitute for
+    the utterance's own dialogue, as B1 − W2 ≈ 0 already showed.
+69. **EXIST's model on MELD is below our per-utterance network** (60.6 against
+    64.5, counts), unlike IEMOCAP (62.9 against 62.5): its multilingual XLM-R and
+    one-hot targets with the part-1 recipe do not match a fine-tuned RoBERTa on
+    MELD's short English lines. The video costs nothing and gives nothing (−0.3),
+    and context on top of its vectors adds nothing on MELD (+0.2), as on our
+    features.
