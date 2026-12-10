@@ -17,14 +17,21 @@ Dev: IEMOCAP = leave one session out on sessions 1-4; MELD = the release's dev
 split (the epoch is chosen on 10 % of the training dialogues). Resumable: a
 trial whose summary.json exists is read, not rerun.
 
+--reuse: no search; the trial chosen by the search on --base_text's features
+(<A>_search.json) runs unchanged with other inputs (--extra, e.g. MoCap or the
+contextual text): 3 seeds on dev with --dev (tag _sdev<suffix>) and 10 seeds on
+test (tag _stuned<suffix>) unless --no_test.
+
 Usage:
     python src/erc_search.py --dataset iemocap --approach W4 --wavlm_layer 17
     python src/erc_search.py --dataset meld --approach W4 --wavlm_layer 9
+    python src/erc_search.py --dataset iemocap --approach W2 --wavlm_layer 17 --reuse         --extra "--mocap stat --mods t a m" --dev --no_test --suffix _mtam
 """
 from __future__ import annotations
 
 import argparse
 import json
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -71,11 +78,29 @@ def main() -> None:
     ap.add_argument("--n_trials", type=int, default=16)
     ap.add_argument("--out_root", default="runs/erc")
     ap.add_argument("--no_test", action="store_true")
+    ap.add_argument("--reuse", action="store_true", help="run the chosen trial of --base_text's search, no search")
+    ap.add_argument("--base_text", default="robertaft", help="--reuse: the features the search ran on")
+    ap.add_argument("--extra", default="", help="--reuse: more erc_train.py arguments, one string")
+    ap.add_argument("--suffix", default="", help="--reuse: appended to the run tags")
+    ap.add_argument("--dev", action="store_true", help="--reuse: also 3 seeds on dev")
     a = ap.parse_args()
     setup = "seven" if a.dataset == "meld" else "six"
     base = ["--approach", a.approach, "--features", "ours", "--dataset", a.dataset, "--setup", setup, "--text", a.text,
             "--audio", "wavlm", "--wavlm_layer", str(a.wavlm_layer), "--out_root", a.out_root]
     dev_dir = Path(a.out_root) / f"{a.dataset}_ours_{a.text}_wavlm{a.wavlm_layer}_{setup}"
+    if a.reuse:
+        src = Path(a.out_root) / f"{a.dataset}_ours_{a.base_text}_wavlm{a.wavlm_layer}_{setup}" /             f"{a.approach}_search.json"
+        require(src.is_file(), f"{src} exists (the search ran)")
+        chosen = {k: v for k, v in json.loads(src.read_text(encoding="utf-8"))["chosen"].items()
+                  if k not in ("trial", "wF1")}
+        cmd = [sys.executable, "src/erc_train.py", *base, *args_of(chosen), *shlex.split(a.extra)]
+        print(f"reuse {src}: {json.dumps(chosen)} {a.extra}", flush=True)
+        if a.dev:
+            subprocess.run([*cmd, "--seeds", "0", "1", "2", "--tag", f"_sdev{a.suffix}"], check=True)
+        if not a.no_test:
+            subprocess.run([*cmd, "--seeds", *map(str, range(10)), "--tag", f"_stuned{a.suffix}", "--test",
+                            "--save_models"], check=True)
+        return
     rows = []
     for k, t in enumerate(trials(a.approach, a.n_trials)):
         summ = dev_dir / f"{a.approach}_s{k}" / "summary.json"

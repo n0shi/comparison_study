@@ -18,6 +18,7 @@
 #     P=$(MODE=parse sbatch --parsable cluster/erc_meld_prep.slurm)
 #     MODE=wavlm sbatch --dependency=afterok:$P cluster/erc_meld_prep.slurm
 #     MODE=text sbatch --dependency=afterok:$P --array=1-6 cluster/erc_meld_prep.slurm
+#     MODE=textctx sbatch --array=1-6 cluster/erc_meld_prep.slurm      # contextual encoder
 MELD_RAW=/mnt/project/perun2601420/erc_data/meld_raw/MELD.Raw
 MELD_WAV=/mnt/project/perun2601420/erc_data/meld_wav
 export PATH="/mnt/home/rupyke723/miniconda3/envs/exist_vt/bin:$PATH"
@@ -43,6 +44,19 @@ text)
         python src/erc_text_finetune.py --utts "$T" --setup seven --fit_sessions 1 2 3 4 5 --encode_sessions 6 7 \
             --tag 67 --no_score 7 --out_dir outputs/erc/meld/ft_roberta --feat_dir outputs/erc/meld
     fi ;;
+textctx)
+    # contextual encoder (EmoBERTa's input): the same folds, then on the login node:
+    #   python src/erc_text_finetune.py --merge --utts outputs/erc/meld_utterances.csv --merge_tags 1 2 3 4 5 67 \
+    #       --out_dir outputs/erc/meld/ft_roberta_ctx --feat_dir outputs/erc/meld --feat_name robertactx
+    K=${SLURM_ARRAY_TASK_ID}
+    C=(--utts "$T" --setup seven --no_score 7 --out_dir outputs/erc/meld/ft_roberta_ctx --feat_dir outputs/erc/meld
+       --context both --max_len 512)
+    if [ "$K" -le 5 ]; then
+        FIT=$(echo 1 2 3 4 5 | tr ' ' '\n' | grep -v "^$K$" | tr '\n' ' ')
+        python src/erc_text_finetune.py "${C[@]}" --fit_sessions $FIT --encode_sessions "$K" --tag "$K"
+    else
+        python src/erc_text_finetune.py "${C[@]}" --fit_sessions 1 2 3 4 5 --encode_sessions 6 7 --tag 67
+    fi ;;
 *)
-    echo "MODE must be parse, wavlm or text"; exit 1 ;;
+    echo "MODE must be parse, wavlm, text or textctx"; exit 1 ;;
 esac

@@ -431,6 +431,9 @@ def main() -> None:
                     help="wavlmft = erc_audio_finetune.py (fine-tuned out of fold by session)")
     ap.add_argument("--visual", default="none", choices=["none", "face"],
                     help="ours: face = erc_iemocap_faces.py (speaker's and listener's face)")
+    ap.add_argument("--mocap", default="none", choices=["none", "stat", "statface", "stathead", "stathand", "tcn"],
+                    help="ours, IEMOCAP: MoCap vectors (erc_mocap.py), node type m; stat* = functionals (no "
+                         "training), tcn = temporal conv net out of fold by session")
     ap.add_argument("--wavlm_layer", type=int, default=12, help="take it from the probe's best layer")
     ap.add_argument("--window", type=int, default=10, help="W2 context window (turns each side)")
     ap.add_argument("--hidden", type=int, default=256)
@@ -471,7 +474,7 @@ def main() -> None:
     ap.add_argument("--lit_audio", default="opensmile", choices=["opensmile", "wavlm"],
                     help="lit, IEMOCAP: the files' openSMILE audio, or our WavLM layer --wavlm_layer "
                          "(runs go to <dataset>_litwavlm<layer>_<dataset>)")
-    ap.add_argument("--mods", nargs="+", default=None, choices=["t", "a", "v"],
+    ap.add_argument("--mods", nargs="+", default=None, choices=["t", "a", "v", "m"],
                     help="modalities (default: ours t a, lit t a v)")
     a = ap.parse_args()
 
@@ -504,8 +507,9 @@ def main() -> None:
         require(set(df.split) <= {"train", "dev", "test"}, "splits", found=sorted(set(df.split)))
         ids0 = df.utt_id.to_numpy()
         mods = a.mods or [m for m, on in (("t", a.text != "none"), ("a", a.audio != "none"),
-                                          ("v", a.visual != "none")) if on]
+                                          ("v", a.visual != "none"), ("m", a.mocap != "none")) if on]
         require("v" not in mods or a.visual == "face", "visual features need --visual face")
+        require("m" not in mods or (a.mocap != "none" and a.dataset == "iemocap"), "MoCap needs --mocap, IEMOCAP only")
         feats = {}
         if "t" in mods:
             feats["t"] = load_feat(Path(a.feat_dir) / f"feat_{a.text}.h5", ids0)
@@ -514,8 +518,10 @@ def main() -> None:
                           load_feat(Path(a.feat_dir) / "feat_wavlm.h5", ids0, layer=a.wavlm_layer))
         if "v" in mods:
             feats["v"] = load_feat(Path(a.feat_dir) / "feat_face.h5", ids0)
+        if "m" in mods:
+            feats["m"] = load_feat(Path(a.feat_dir) / f"feat_mocap_{a.mocap}.h5", ids0)
         tag_data = f"{a.dataset}_ours_{a.text}" + ((f"_wavlm{a.wavlm_layer}" if a.audio == "wavlm" else f"_{a.audio}")
-                                                      if "a" in mods else "") + ("_face" if "v" in mods else "")
+                                                      if "a" in mods else "") + ("_face" if "v" in mods else "") +             (f"_mocap{a.mocap}" if "m" in mods else "")
     require(len(feats) > 0, "at least one modality")
     ids = df.utt_id.to_numpy()
     mods = list(feats)

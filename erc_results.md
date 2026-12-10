@@ -981,3 +981,70 @@ and above both floors):
 60. Our best numbers with raw data only: IEMOCAP 70.2 (B1) / 69.5 (W2), MELD 65.2
     (B4) / 65.0 (C5). MultiEMO reports 72.8 / 66.7 on its own protocol (not the
     same splits for model choice); on MELD we are 1.5 points below it.
+
+## MoCap as a modality, and a contextual text encoder for MELD: plan (written 2026-12-10, before any of their runs)
+
+**MoCap (IEMOCAP only; MELD has none).** The release's per-utterance files
+(`sentences/MOCAP_rotated`, `MOCAP_head`, `MOCAP_hand`), checked on 300 random
+utterances: 120 frames per second, frame count = duration x 120 (±0.6 %), the
+three files of an utterance equally long; NaN: face 0.7 % of values, head 0, hands
+7 % (up to 64 % in one utterance). 90 utterances have no MoCap, all in session 5
+(53 labelled). Only one actor of a dialogue wears the markers (the letter after the
+session in the dialogue id); that actor speaks in 50.7 % of the utterances, so for
+the other half the MoCap is **the listener**. Every MoCap vector therefore carries
+two flags: `wearer_speaks` and `has_mocap`.
+
+Preprocessing (`src/erc_mocap.py`), decided now:
+- channels: face 55 markers x 3 (head motion already removed by the release),
+  head 6 (pitch, roll, yaw, translation), hands 6 markers x 3 = 189;
+- NaN: linear interpolation over time per channel; a channel NaN in the whole
+  utterance becomes 0 after normalisation; the hands' valid share is a third flag;
+- 120 -> 30 frames per second (mean of 4 frames);
+- per-actor normalisation: z-score of every channel with the mean and std of all
+  frames of that actor (each actor's MoCap lies in one session; no labels are
+  read), so the model sees the face's movement, not the actor's face shape;
+  clipped to ±5.
+
+Two utterance vectors:
+- **stat** (no training, no labels): per channel mean, std, 10th and 90th
+  percentile, mean |velocity|, std of velocity (189 x 6 = 1134) + the 3 flags;
+  columns standardised with sessions 1-4. Group versions for the reading:
+  statface, stathead, stathand.
+- **tcn** (trained, out of fold by session as the text: held k = 1-4 fits the
+  other sessions of 1-4, held 5 fits 1-4): 1x1 conv 189 -> 192, four residual
+  dilated conv blocks (kernel 5, dilation 1 / 2 / 4 / 8, GELU, dropout 0.2),
+  masked mean + std pooling, 128-d embedding (+ the flags before the head);
+  random 10 s crops, noise, time and channel masking; AdamW lr 1e-3, 40 epochs,
+  label smoothing 0.1; epoch on weighted F1 of 10 % of the training dialogues.
+  Utterances without MoCap are not trained on and get zeros.
+
+Runs (the network adds a third node type "m"; every approach keeps the trial its
+search chose, `<A>_search.json`, unchanged):
+1. Probes, dev (leave one session out on 1-4, logistic regression): stat of face,
+   head, hands, all; next to our text and audio vectors; overall and split by
+   wearer speaks / listens. Reported, nothing chosen.
+2. Choice of the MoCap vector: W2 with t a m, stat against tcn, dev, 3 seeds; the
+   higher weighted F1 is used below (ties: stat).
+3. Test, 10 seeds: C1, C5, W2, B1 with t a m against the same with t a
+   (`_stuned`). **MoCap helps** if W2 (t a m) − W2 (t a) counts (interval excludes
+   0 and above both floors); the same read for C1, C5, B1.
+4. Per modality, test, 10 seeds, C1 and W2: t, a, m, t m, a m (t a and t a m
+   from 3). Reported.
+5. Reading: W2 with t a + statface / stathead / stathand, test, 10 seeds; and the
+   gain of m split by wearer speaks / listens (dialogue bootstrap on each subset).
+
+**Contextual text encoder, MELD.** As EmoBERTa: roberta-large reads the
+utterance with its speaker's name, its past and its future utterances
+(`<s> past </s></s> Speaker: utterance </s></s> future </s>`, 512 tokens at most,
+the nearest utterances first, alternating past and future, whole utterances only;
+the target is cut to 128 tokens). The vector is the mean of the last layer over
+the target's tokens. Everything else as the per-utterance encoder: out of fold
+over the 5 training folds, dev and test encoded by the model fitted on all
+training folds, lr 1e-5, batch 16, 4 epochs, epoch on 10 % of the training
+dialogues (`feat_robertactx.h5`).
+- Reported: the encoder's own weighted F1 out of fold and on dev, against the
+  per-utterance encoder.
+- Test, 10 seeds, the searched trials unchanged: C1, C5, W2, B4 with robertactx.
+  Read: C1ctx − C1 (context inside the encoder), W2ctx − W2, and W2ctx − C1ctx,
+  C5ctx − C1ctx (does a graph or a BiGRU add anything on top). Counting rule as
+  always.

@@ -32,6 +32,15 @@ table's row order (erc_train.py --text robertaft).
 the model fine-tuned on sessions 1-4, so sessions 1-4 are in-sample, as in the
 literature's files (a control for the leak, not a feature to use).
 
+--context both (EmoBERTa's input, erc_results.md "MoCap as a modality, and a
+contextual text encoder for MELD: plan"): the model reads
+<s> past </s></s> Speaker: utterance </s></s> future </s>, at most --max_len
+tokens (512), the nearest utterances first, alternating past and future, whole
+utterances only, the target cut to 128 tokens; the vector and the head's input
+are the mean of the last layer over the target's tokens. --context none (the
+default) is the per-utterance encoder above, unchanged. --feat_name names the
+merged file (feat_<name>.h5).
+
 Usage (GPU node; HF_HOME with roberta-large cached, HF_HUB_OFFLINE=1):
     python src/erc_text_finetune.py --held 1        # ... --held 5
     python src/erc_text_finetune.py --merge
@@ -55,15 +64,80 @@ CLASSES = {"six": ["neu", "hap", "sad", "ang", "exc", "fru"], "four": ["neu", "h
 LF = chr(10)
 
 
-def encode(model, tok, texts, device, bs=64, max_len=128):
-    """mean over real tokens of the last layer, and the head's probabilities."""
+TARGET_MAX = 128
+
+
+def ctx_inputs(df: pd.DataFrame, tok, max_len: int) -> dict:
+    """utt_id -> (token ids, target start, target end): <s> past </s></s> target </s></s> future </s>."""
+    cls_id, sep_id = tok.cls_token_id, tok.sep_token_id
+    out = {}
+    for _, g in df.sort_values(["dialog", "turn"]).groupby("dialog", sort=False):
+        toks = [tok(f" {sp}: {tx if str(tx).strip() else '.'}", add_special_tokens=False)["input_ids"]
+                for sp, tx in zip(g.speaker, g.text)]
+        for i, u in enumerate(g.utt_id):
+            tgt = toks[i][:TARGET_MAX]
+            budget = max_len - len(tgt) - 6
+            past, fut, p, f, open_p, open_f = [], [], i - 1, i + 1, True, True
+            while open_p or open_f:                    # nearest first, alternating, whole utterances only
+                if open_p:
+                    if p >= 0 and len(toks[p]) <= budget:
+                        past.insert(0, toks[p])
+                        budget -= len(toks[p])
+                        p -= 1
+                    else:
+                        open_p = False
+                if open_f:
+                    if f < len(toks) and len(toks[f]) <= budget:
+                        fut.append(toks[f])
+                        budget -= len(toks[f])
+                        f += 1
+                    else:
+                        open_f = False
+            pc, fc = [t for x in past for t in x], [t for x in fut for t in x]
+            start = 1 + len(pc) + 2
+            out[u] = ([cls_id] + pc + [sep_id, sep_id] + tgt + [sep_id, sep_id] + fc + [sep_id], start, start + len(tgt))
+    return out
+
+
+def make_batcher(df: pd.DataFrame, tok, context: str, max_len: int, device: str):
+    """uids -> the model's batch: input_ids, attention_mask, target_mask (the tokens to pool)."""
+    import torch
+    if context == "none":
+        texts = dict(zip(df.utt_id, df.text))
+
+        def f(uids):
+            b = tok([texts[u] if texts[u].strip() else "." for u in uids], padding=True, truncation=True,
+                    max_length=max_len, return_tensors="pt")
+            b["target_mask"] = b["attention_mask"]
+            return b.to(device)
+        return f
+    built = ctx_inputs(df, tok, max_len)
+    lens = [len(v[0]) for v in built.values()]
+    print(f"context inputs: {len(built)} utterances, tokens mean {np.mean(lens):.0f}, max {max(lens)}", flush=True)
+
+    def g(uids):
+        rows = [built[u] for u in uids]
+        t = max(len(r[0]) for r in rows)
+        ids = torch.full((len(rows), t), tok.pad_token_id, dtype=torch.long)
+        am = torch.zeros((len(rows), t), dtype=torch.long)
+        tm = torch.zeros((len(rows), t), dtype=torch.long)
+        for j, (x, s0, s1) in enumerate(rows):
+            ids[j, :len(x)] = torch.tensor(x)
+            am[j, :len(x)] = 1
+            tm[j, s0:s1] = 1
+        return {"input_ids": ids.to(device), "attention_mask": am.to(device), "target_mask": tm.to(device)}
+    return g
+
+
+def encode(model, batcher, uids, bs=64):
+    """mean over the target's tokens of the last layer, and the head's probabilities."""
     import torch
     feats, probs = [], []
+    uids = list(uids)
     model.eval()
     with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
-        for i in range(0, len(texts), bs):
-            b = tok([t if t.strip() else "." for t in texts[i:i + bs]], padding=True, truncation=True,
-                    max_length=max_len, return_tensors="pt").to(device)
+        for i in range(0, len(uids), bs):
+            b = batcher(uids[i:i + bs])
             v, logits = model(b)
             feats.append(v.float().cpu().numpy())
             probs.append(torch.softmax(logits.float(), -1).cpu().numpy())
@@ -83,11 +157,11 @@ def merge(a) -> None:
     require(not missing and not extra, "the five sessions cover the table exactly",
             found=dict(missing=(len(missing), missing[:3]), extra=(len(extra), extra[:3])))
     x = np.stack([parts[u] for u in df.utt_id])
-    out = Path(a.feat_dir) / "feat_robertaft.h5"
+    out = Path(a.feat_dir) / f"feat_{a.feat_name}.h5"
     with h5py.File(out, "w") as h:
         h.create_dataset("x", data=x.astype(np.float16))
         h.create_dataset("utt_id", data=np.array(df.utt_id.tolist(), dtype="S"))
-        h.attrs["model"] = "roberta-large fine-tuned out of fold by session (erc_text_finetune.py)"
+        h.attrs["model"] = f"roberta-large fine-tuned out of fold by session (erc_text_finetune.py), {a.feat_name}"
     print(f"{x.shape} -> {out}")
 
 
@@ -116,6 +190,9 @@ def main() -> None:
     ap.add_argument("--no_score", type=int, nargs="+", default=[5],
                     help="sessions whose labels are never read here (the test set: 5 on IEMOCAP, 7 on MELD)")
     ap.add_argument("--merge_tags", nargs="+", default=["1", "2", "3", "4", "5"])
+    ap.add_argument("--context", default="none", choices=["none", "both"], help="both = past and future (EmoBERTa)")
+    ap.add_argument("--max_len", type=int, default=128, help="tokens per input (512 with --context both)")
+    ap.add_argument("--feat_name", default="robertaft", help="--merge: feat_<name>.h5")
     a = ap.parse_args()
     if a.merge:
         return merge(a)
@@ -157,8 +234,8 @@ def main() -> None:
             self.head = nn.Linear(enc.config.hidden_size, len(cls))
 
         def forward(self, b):
-            h = self.enc(**b).last_hidden_state
-            m = b["attention_mask"].unsqueeze(-1).to(h.dtype)
+            h = self.enc(input_ids=b["input_ids"], attention_mask=b["attention_mask"]).last_hidden_state
+            m = b["target_mask"].unsqueeze(-1).to(h.dtype)
             v = (h * m).sum(1) / m.sum(1)
             return v, self.head(self.drop(v))
 
@@ -166,16 +243,16 @@ def main() -> None:
     opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=0.01)
     steps = a.epochs * int(np.ceil(len(tr) / a.batch))
     sched = get_linear_schedule_with_warmup(opt, int(0.1 * steps), steps)
-    texts, ys = tr.text.tolist(), tr.y.to_numpy()
+    batcher = make_batcher(df, tok, a.context, a.max_len, device)
+    tr_ids, ys = tr.utt_id.to_numpy(), tr.y.to_numpy()
     best, best_state, hist = -1.0, None, []
     for ep in range(1, a.epochs + 1):
         t0 = time.time()
         model.train()
-        order = rng.permutation(len(texts))
+        order = rng.permutation(len(tr_ids))
         for i in range(0, len(order), a.batch):
             idx = order[i:i + a.batch]
-            b = tok([texts[j] if texts[j].strip() else "." for j in idx], padding=True, truncation=True,
-                    max_length=128, return_tensors="pt").to(device)
+            b = batcher(tr_ids[idx])
             with torch.autocast("cuda", dtype=torch.bfloat16):
                 _, logits = model(b)
             loss = nn.functional.cross_entropy(logits.float(), torch.as_tensor(ys[idx], device=device))
@@ -184,7 +261,7 @@ def main() -> None:
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             opt.step()
             sched.step()
-        _, pv = encode(model, tok, va.text.tolist(), device)
+        _, pv = encode(model, batcher, va.utt_id)
         f = float(f1_score(va.y, pv.argmax(1), average="weighted"))
         hist.append(dict(epoch=ep, valid_wF1=f))
         print(f"epoch {ep}: inner-valid wF1 {f:.4f} ({time.time() - t0:.0f} s)", flush=True)
@@ -194,16 +271,16 @@ def main() -> None:
     model.load_state_dict(best_state)
     if a.encode_all:
         require(a.held == 5, "--encode_all goes with --held 5 (the model fine-tuned on sessions 1-4)")
-        xa, _ = encode(model, tok, df.text.tolist(), device)
+        xa, _ = encode(model, batcher, df.utt_id)
         require(np.isfinite(xa).all(), "finite features")
         with h5py.File(Path(a.feat_dir) / "feat_robertains.h5", "w") as h:
             h.create_dataset("x", data=xa.astype(np.float16))
             h.create_dataset("utt_id", data=np.array(df.utt_id.tolist(), dtype="S"))
             h.attrs["model"] = "roberta-large fine-tuned on sessions 1-4, every utterance encoded (in-sample for 1-4)"
         print(f"in-sample features {xa.shape} -> {a.feat_dir}/feat_robertains.h5")
-    x, p = encode(model, tok, held.text.tolist(), device)
+    x, p = encode(model, batcher, held.utt_id)
     info = dict(held=a.held, fit_sessions=fit_sessions, encode_sessions=enc_sessions, model=a.model, setup=a.setup,
-                lr=a.lr, batch=a.batch, epochs=a.epochs, seed=a.seed, history=hist,
+                lr=a.lr, batch=a.batch, epochs=a.epochs, seed=a.seed, context=a.context, max_len=a.max_len, history=hist,
                 chosen=int(np.argmax([h["valid_wF1"] for h in hist]) + 1))
     scored = ~held.session.isin(a.no_score).to_numpy() & (held.y.to_numpy() >= 0)   # never the test set's labels
     if scored.any():
