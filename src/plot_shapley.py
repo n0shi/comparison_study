@@ -78,7 +78,7 @@ def main() -> None:
         ax.set_title(f"{a.approach}, task {a.task.replace('_', '.')}, class {c}  ({len(dc)} videos, 5 seeds)",
                      fontsize=9.5, color=INK, loc="left")
     sm = plt.cm.ScalarMappable(cmap=CMAP, norm=plt.Normalize(0, 1))
-    cb = fig.colorbar(sm, ax=axes[0].tolist(), fraction=0.025, pad=0.09)
+    cb = fig.colorbar(sm, ax=axes[0].tolist(), fraction=0.025, pad=0.2 if len(classes) == 1 else 0.09)
     cb.set_label("annotators' share of the class", color=INK2)
     cb.outline.set_visible(False)
     out = Path(a.out or Path(a.dir) / f"beeswarm_{a.approach}_{a.task}.png")
