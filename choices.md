@@ -533,6 +533,27 @@ the ERC study (`summary.json` costs, the feature jobs). One table per dataset:
 what an approach needs before training, its tuning and training GPU-hours,
 parameters, inference time where logged, and its score against C1.
 
+### Shapley values over node groups (written 2026-12-10, before any of these runs)
+
+The deletion tests above remove one part while all others stay: that is the
+part's marginal contribution when it comes last, one term of its Shapley
+value. Two parts that carry the same information (TARGET and MESSAGE, say)
+each look unimportant that way. So C1 and W2 are trained again with
+`--shapley` in `runs/graphs_v3_shapley` (their v3 tuning, seeds 42-46, task
+3.1, then 3.2): after each fold the outer fold is predicted once per
+coalition of 7 players (the four VLM fields, speech, clip, org; the hub always
+stays), 2^7 = 128 predictions, a player outside the coalition removed exactly
+as `--explain` removes it (zeroed, its edges gone). Value of a coalition: the
+seed ensemble's predicted probability of each class (3.1: YES). Exact Shapley
+values per video from those 128 values, base value = the empty coalition (hub
+only); they add up to the full model's prediction minus the base. Read
+(`src/exist_shapley.py`): mean |φ| per player with a video bootstrap (1000
+resamples), the per-video values as a beeswarm coloured by the annotators'
+share of YES, and the pair interactions of TARGET and MESSAGE. Descriptive,
+nothing is chosen by it. Limit, as for the deletion tests: removed players
+give inputs the model saw only as whole node types under node-type dropout,
+never as single fields.
+
 ## Open
 
 | Choice | Candidates | Settled by |

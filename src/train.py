@@ -49,6 +49,10 @@ Network
           each relation (graphs with edges), the moment sequence (C5);
           oof_outer_ablate_<part>.csv next to oof_outer.csv. A removed node is
           what node-type dropout does in training: zeroed, its edges gone.
+  --shapley  after each fold, the outer fold is predicted once per coalition of
+          SHAPLEY_PLAYERS (2^7 = 128; the hub always stays), a player outside
+          the coalition removed as --explain removes it; oof_outer_shapley.csv.gz
+          (coalition = bit mask over SHAPLEY_PLAYERS). Read by exist_shapley.py.
   B1 / B1N only  neighbour videos (Step 16, graphs_between.py) on top of C3's
           graph: a neighbour node is Linear([video vector | soft label x shown |
           shown]); it sends to the hub over one GATv2 per candidate source
@@ -460,6 +464,20 @@ def explain_variants(approach: str) -> dict:
     return v
 
 
+SHAPLEY_PLAYERS = [*gw.FIELDS, "speech", "clip", "org"]
+
+
+def shapley_ablation(mask: int) -> dict | None:
+    """--shapley: the ablation of coalition `mask` (bit j set = SHAPLEY_PLAYERS[j] stays)."""
+    nf = len(gw.FIELDS)
+    gone = [j for j in range(nf) if not mask >> j & 1]
+    nodes = {} if not gone else {"field": None if len(gone) == nf else gone}
+    for j, t in enumerate(SHAPLEY_PLAYERS[nf:], nf):
+        if not mask >> j & 1:
+            nodes[t] = None
+    return {"nodes": nodes} if nodes else None
+
+
 # ------------------------------------------------------------------ data
 def to_hetero(g: dict, y: np.ndarray | None):
     import torch
@@ -544,6 +562,8 @@ def main() -> None:
                     help="set a tuned setting to one value in every fold (k sweeps), e.g. --fix nbr_k=5")
     ap.add_argument("--explain", action="store_true",
                     help="also predict the outer fold with parts removed (explain_variants; choices.md)")
+    ap.add_argument("--shapley", action="store_true",
+                    help="also predict the outer fold for every coalition of SHAPLEY_PLAYERS (choices.md)")
     ap.add_argument("--skip-done", action="store_true",
                     help="exit quietly if this run's manifest (or tuning file) is already there")
     a = ap.parse_args()
@@ -821,7 +841,7 @@ def main() -> None:
                 "w3_edges": str(w3_path) if a.approach == "W3" else None,
                 "candidates": str(cand_path) if is_b else None,
                 "neighbour_pools": "train/select: inner{k}.1, predict: outer{k}" if is_b else None, "folds": {}}
-    oof, tests, abl = [], {}, {}
+    oof, tests, abl, shap = [], {}, {}, []
     with cost_log(cfg.out("costs.jsonl"), a.approach, f"{task}_seed{a.seed}", "train",
                   gpus=int(dev.type == "cuda"), folds=a.folds, hyper=a.hyper, smoke=a.smoke):
         for k in a.folds:
@@ -834,6 +854,11 @@ def main() -> None:
                 for name, ab in explain_variants(a.approach).items():
                     model.ablate = ab
                     abl.setdefault(name, []).append(predict(model, outer, g_pred).assign(fold=k))
+                model.ablate = None
+            if a.shapley:
+                for mask in range(2 ** len(SHAPLEY_PLAYERS)):
+                    model.ablate = shapley_ablation(mask)
+                    shap.append(predict(model, outer, g_pred).assign(fold=k, coalition=mask))
                 model.ablate = None
             tests[k] = predict(model, test_ids, g_pred)
             if a.approach == "W4":
@@ -852,6 +877,9 @@ def main() -> None:
     for name, parts in abl.items():
         pd.concat(parts)[["id_EXIST", *[f"p_{c}" for c in classes], "fold"]].to_csv(
             out / f"oof_outer_ablate_{name}.csv", index=False)
+    if shap:
+        pd.concat(shap)[["id_EXIST", "fold", "coalition", *[f"p_{c}" for c in classes]]].round(5).to_csv(
+            out / "oof_outer_shapley.csv.gz", index=False)
     if len(tests) == 5:
         cols = [f"p_{c}" for c in classes]
         mean = sum(t[cols].to_numpy() for t in tests.values()) / 5
