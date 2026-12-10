@@ -1121,7 +1121,7 @@ and +0.008, both intervals include 0.
     counts), and the graph still equals the BiGRU (−0.3).
 
 **Contextual text, MELD.** The encoder itself (weighted F1 of its head): out of
-fold over the training folds 64.5-66.6 per fold against 62.8-66.6 per utterance;
+fold over the training folds 63.8-66.6 per fold against 62.8-66.6 per utterance;
 dev 63.9 against 62.1 (+1.9; EmoBERTa reported +2.1 on test). Inputs: 195 tokens
 on average, at most 510.
 
