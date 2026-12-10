@@ -422,8 +422,9 @@ def main() -> None:
     ap.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2, 3, 4])
     ap.add_argument("--utts", default=UTTS_IEMOCAP, help="MELD (--features ours): outputs/erc/meld_utterances.csv")
     ap.add_argument("--feat_dir", default="outputs/erc")
-    ap.add_argument("--text", default="e5", choices=["e5", "roberta", "robertaft", "robertains", "c0xta", "none"],
-                    help="robertaft = erc_text_finetune.py (fine-tuned out of fold by session); robertains = the "
+    ap.add_argument("--text", default="e5", choices=["e5", "roberta", "robertaft", "robertactx", "robertains", "c0xta", "none"],
+                    help="robertaft = erc_text_finetune.py (fine-tuned out of fold by session); robertactx = the "
+                         "same with past, future and speaker names (MELD, --context both); robertains = the "
                          "same fine-tuning in-sample for sessions 1-4 (the literature's leak, a control); c0xta = "
                          "the fused utterance vector of C0x (t a) out of fold by session (erc_c0x.py --merge_emb; "
                          "it already holds the audio, so use it with --audio none)")
