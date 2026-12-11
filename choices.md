@@ -592,6 +592,61 @@ players'. Findings:
 4. Checks: base + Σφ = full prediction for every video (error < 1e-6); the
    729 videos without speech get φ_speech = 0 exactly (null player).
 
+### C5 on EXIST, deletion tests and cost: result (2026-12-11, 5 seeds)
+
+`results/graphs_v3/compare.csv`, `sharp_compare.csv`,
+`results/graphs_v3_explain/explain.csv`, `results/cost/exist_cost.csv`
+(Perun). ICM-Soft-Norm of the seed ensemble, C5 against each control, raw
+(author bootstrap) and at the cross-fitted sharpness:
+
+| task | C5 | C5 − C1 raw | sharp | C5 − W2 raw | sharp | C5 − C3 raw | sharp |
+|---|---|---|---|---|---|---|---|
+| 3.1 | 0.4675 | −0.011 * | +0.004 | −0.009 * | +0.008 | −0.013 * | +0.006 |
+| 3.2 | 0.3626 | −0.005 * | −0.001 | +0.012 * | +0.001 | −0.007 * | −0.007 |
+| 3.3 | 0.0609 | +0.007 | +0.006 | +0.004 | +0.008 | +0.008 * | +0.016 * |
+
+(raw floors 0.012 / 0.0063 / 0.005, sharp 0.001 / 0.004 / 0.0055; * = the
+95 % interval excludes 0.)
+
+1. **C5 ≈ C1, as expected.** Every raw difference to C1 on 3.1 and 3.2 lies
+   inside the floor and turns over or vanishes at the sharpness reading (whose
+   intervals all contain 0); AUC, cross-entropy and Brier do not move (|Δ AUC|
+   ≤ 0.002). The raw losses are sharpness: C5's ensemble is a little less
+   confident. Same reading against W2: the one raw difference beyond its
+   floor (3.2, +0.012) is gone at the sharpness reading (+0.001).
+2. **The sequence is not used.** Removing the BiGRU at inference (`no_seq`)
+   costs 0.001 (3.1, n.s.), 0.004 (3.2) and nothing (3.3); every other part
+   costs C5 what it costs C1 (fields −0.117, org −0.043, TARGET+MESSAGE
+   −0.041 on 3.1). The 4 moments are near-copies of each other (cosine 0.91),
+   so there is no order to read.
+3. Only C5 − C3 on 3.3 is beyond its floor at both readings (+0.008 raw,
+   +0.016 sharp); 3.3 is exploratory and C3 is the weakest there; not read as
+   a sequence effect.
+4. **Verdict on all three datasets**: a sequence model is no better than the
+   graph here either; on EXIST neither is better than no edges at all.
+
+**Deletion tests, C1 and C5** (full − removed, ICM-Soft-Norm, 3.1 / 3.2; all
+intervals exclude 0 unless marked): all fields 0.111 / 0.113 (C1), org 0.043 /
+0.068, TARGET+MESSAGE 0.054 / 0.045, TARGET 0.012 / 0.005, MESSAGE 0.007 /
+0.014, clip 0.006 / 0.024, speech −0.003 / 0.002 (n.s.), SITUATION and PEOPLE
+−0.001 to −0.002 (the model is marginally better without them). Video (clip)
+matters more on 3.2 than on 3.1, as in the Shapley values (DIRECT).
+
+**Cost** (`results/cost/exist_cost.csv`, H200 GPU-hours from
+`outputs/costs.jsonl`): tuning 2.9-6.7 h per approach and task (20 trials × 3
+seeds × 5 folds), a training run 3-11 min, 1.8-6.9 M parameters. C1 is the
+cheapest to tune on 3.1 and 3.2 (2.9 / 3.6 h; on 3.3 C5 and C2 tie with it,
+4.4-4.5 h); C5's GRU adds 0.2-0.4 h of tuning there and up to 2 min per run,
+W2 0.6 h. The B and W4 approaches cost the most (3.9-6.7 h tuning, up to 11
+min a run) and none beats
+C1 beyond the floors. Before training, the shared features cost the same for
+every approach (Slurm logs still on disk: ASR 1.0 h, encoders 0.3 h, VLM
+descriptions 0.7 h of the logged jobs); W3's VLM edges add 9.6 h, the largest
+single extra cost of any approach. Graph training itself is negligible next
+to the feature pipeline and to the tuning protocol, so cost does not decide
+between the approaches; by the tie rule (cheaper wins) C1 stays the choice
+on EXIST.
+
 ## Open
 
 | Choice | Candidates | Settled by |
