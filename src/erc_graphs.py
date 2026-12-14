@@ -33,6 +33,13 @@ on the dialogues: plan"):
            (B1) or without (B1N) their labels; B4 the utterance's theme
            (its k-means cluster of training utterances)
 
+  W3       W2 with the context chosen by Qwen3-VL instead of the window
+           (erc_w3_edges.py): per target turn i the earlier turns j it links
+           (score 2, i - j <= cap) give j -> i (self_past / other_past) and
+           i -> j (self_fut / other_fut), typed as W2; plus `same`
+  W3rnd    control: per target turn as many earlier turns as W3 linked under the
+           same cap, drawn at random from the same candidates (seeded by dialogue)
+
 Edge attribute (one value, every approach): |i - j| / (n_turns - 1), the
 distance in the dialogue (0 for `same`), so C2 / C3 carry it as W2 does.
 Edges are stored as (src_type, relation, dst_type) -> (2, E) int64.
@@ -46,7 +53,8 @@ import numpy as np
 CTX_SPK = ["self_past", "self_fut", "other_past", "other_fut"]
 CTX_DIR = ["past", "fut"]
 NBR_APPROACHES = ["B1", "B1N", "B4"]          # W2 + links to training utterances of other dialogues
-GRAPH_APPROACHES = ["C1", "C2", "C3", "W2", "W2nospk", "W1", "W4", "W5"] + NBR_APPROACHES
+W3_APPROACHES = ["W3", "W3rnd"]               # context links chosen by the VLM (erc_w3_edges.py) / at random
+GRAPH_APPROACHES = ["C1", "C2", "C3", "W2", "W2nospk", "W1", "W4", "W5"] + NBR_APPROACHES + W3_APPROACHES
 APPROACHES = ["C0", "C5"] + GRAPH_APPROACHES
 HYPER_BLOCK = 5                                # W5: turns per block hyperedge
 
@@ -100,15 +108,37 @@ def _context(spk: np.ndarray, window: float, typed: bool) -> dict[str, np.ndarra
     return {r: np.stack([j[m], i[m]]).astype(np.int64) for r, m in masks.items()}
 
 
-def build(spk: np.ndarray, approach: str, mods: list[str], window: int, dialog: str = "") -> dict:
-    """Edges of one dialogue: {edge_type: (edge_index (2, E), attr (E, 1))}."""
+def _linked(spk: np.ndarray, links: np.ndarray) -> dict[str, np.ndarray]:
+    """W3: links (2, L) = (earlier j, target i) -> j -> i as past of i and i -> j as future of j, typed by speaker."""
+    j, i = (links if links.size else np.zeros((2, 0), np.int64)).astype(np.int64)
+    same = spk[j] == spk[i]
+    return {"self_past": np.stack([j[same], i[same]]), "other_past": np.stack([j[~same], i[~same]]),
+            "self_fut": np.stack([i[same], j[same]]), "other_fut": np.stack([i[~same], j[~same]])}
+
+
+def random_links(links: np.ndarray, cap: int, dialog: str) -> np.ndarray:
+    """W3rnd: per target turn as many earlier turns as W3 linked, drawn from the same cap."""
+    rng = np.random.default_rng(zlib.crc32(("w3rnd" + dialog).encode()))
+    tg, cnt = np.unique(links[1], return_counts=True) if links.size else (np.zeros(0, int), np.zeros(0, int))
+    out = [(j, i) for i, c in zip(tg, cnt) for j in rng.choice(np.arange(max(0, i - cap), i), c, replace=False)]
+    return np.array(out, np.int64).T.reshape(2, -1)
+
+
+def build(spk: np.ndarray, approach: str, mods: list[str], window: int, dialog: str = "",
+          links: np.ndarray | None = None, cap: int = 10) -> dict:
+    """Edges of one dialogue: {edge_type: (edge_index (2, E), attr (E, 1))}.
+    links (W3, W3rnd): (2, L) earlier turn j, target turn i, the VLM's links under the cap."""
     n = len(spk)
     types = edge_types(approach, mods)
     if not types:
         return {}
     scale = max(n - 1, 1)
     base = "W2nospk" if approach == "W2nospk" else "W2"
-    ctx = _context(spk, np.inf if approach == "C3" else window, typed=base == "W2")
+    if approach in W3_APPROACHES:
+        assert links is not None, "W3 needs the links"
+        ctx = _linked(spk, links if approach == "W3" else random_links(links, cap, dialog))
+    else:
+        ctx = _context(spk, np.inf if approach == "C3" else window, typed=base == "W2")
     same = np.stack([np.arange(n), np.arange(n)]).astype(np.int64)
     out = {}
     for et in types:
@@ -131,9 +161,10 @@ def build(spk: np.ndarray, approach: str, mods: list[str], window: int, dialog: 
     return {et: (ei, (np.abs(ei[0] - ei[1]) / scale).astype(np.float32)[:, None]) for et, ei in out.items()}
 
 
-def stats(spk: np.ndarray, approach: str, mods: list[str], window: int, dialog: str = "") -> dict:
+def stats(spk: np.ndarray, approach: str, mods: list[str], window: int, dialog: str = "",
+          links: np.ndarray | None = None, cap: int = 10) -> dict:
     """Edge count per relation (summed over modalities)."""
     c: dict[str, int] = {}
-    for (s, r, d), (ei, _) in build(spk, approach, mods, window, dialog).items():
+    for (s, r, d), (ei, _) in build(spk, approach, mods, window, dialog, links, cap).items():
         c[r] = c.get(r, 0) + ei.shape[1]
     return c

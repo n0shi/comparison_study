@@ -11,7 +11,8 @@ seeds 0-9 (folder <A>_stuned, weights saved).
               the shared grid (hidden, layers, dropout, feature dropout, lr, batch,
               weight decay) and the loss (ce, ce_w, focal, ce_swfc); the
               approach's own settings are drawn from its grid with numpy seed 2027
-              (W2: window; W4: k and temperature; W5: block; B1 / B1N: k; B4: themes)
+              (W2: window; W4: k and temperature; W5: block; B1 / B1N: k; B4: themes;
+              W3 / W3rnd: the cap on the VLM's links)
 
 Dev: IEMOCAP = leave one session out on sessions 1-4; MELD = the release's dev
 split (the epoch is chosen on 10 % of the training dialogues). Resumable: a
@@ -46,8 +47,8 @@ LOSSES = ["ce", "ce_w", "focal", "ce_swfc"]
 T3 = dict(hidden=512, layers=1, dropout=0.5, feat_dropout=0.2, lr=3e-4, batch=4, weight_decay=0.01, loss="ce")
 SPEC = {"W2": dict(window=[5, 10, 20]), "W4": dict(w4_k=[5, 10, 20], w4_tau=[0.05, 0.1, 0.5]),
         "W5": dict(hyper_block=[3, 5, 10]), "B1": dict(nbr_k=[3, 5, 10, 20]), "B1N": dict(nbr_k=[3, 5, 10, 20]),
-        "B4": dict(n_themes=[8, 16, 32])}
-SPEC_DEFAULT = dict(window=10, w4_k=10, w4_tau=0.1, hyper_block=5, nbr_k=5, n_themes=16)
+        "B4": dict(n_themes=[8, 16, 32]), "W3": dict(w3_cap=[5, 10]), "W3rnd": dict(w3_cap=[5, 10])}
+SPEC_DEFAULT = dict(window=10, w4_k=10, w4_tau=0.1, hyper_block=5, nbr_k=5, n_themes=16, w3_cap=10)
 
 
 def trials(approach: str, n: int) -> list[dict]:
@@ -83,7 +84,7 @@ def main() -> None:
     ap.add_argument("--extra", default="", help="--reuse: more erc_train.py arguments, one string")
     ap.add_argument("--suffix", default="", help="--reuse: appended to the run tags")
     ap.add_argument("--dev", action="store_true", help="--reuse: also 3 seeds on dev")
-    ap.add_argument("--n_test_seeds", type=int, default=10, help="--reuse: seeds 0..n-1 on test")
+    ap.add_argument("--n_test_seeds", type=int, default=10, help="seeds 0..n-1 on test (search and --reuse)")
     a = ap.parse_args()
     setup = "seven" if a.dataset == "meld" else "six"
     base = ["--approach", a.approach, "--features", "ours", "--dataset", a.dataset, "--setup", setup, "--text", a.text,
@@ -119,7 +120,7 @@ def main() -> None:
     (dev_dir / f"{a.approach}_search.json").write_text(json.dumps({"rows": rows, "chosen": best}, indent=1) + "\n",
                                                         encoding="utf-8")
     if not a.no_test:
-        subprocess.run([sys.executable, "src/erc_train.py", *base, *args_of(chosen), "--seeds", *map(str, range(10)),
+        subprocess.run([sys.executable, "src/erc_train.py", *base, *args_of(chosen), "--seeds", *map(str, range(a.n_test_seeds)),
                         "--tag", "_stuned", "--test", "--save_models"], check=True)
 
 

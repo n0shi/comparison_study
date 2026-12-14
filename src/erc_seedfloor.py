@@ -52,6 +52,8 @@ def main() -> None:
     ap.add_argument("--n-boot", type=int, default=1000)
     ap.add_argument("--floor", nargs="*", default=[], metavar="NAME=VALUE",
                     help="the floor of an approach run with fewer than 10 seeds (its 10-seed run's floor)")
+    ap.add_argument("--pair_seeds", type=int, default=0,
+                    help="pairs use only seeds 0..N-1 of both sides (a 5-seed approach against 10-seed ones)")
     a = ap.parse_args()
     runs = Path(a.runs)
     probs, floors, ref = {}, {}, None
@@ -73,13 +75,15 @@ def main() -> None:
         f_lo = scores(np.mean([sd[s][pc].to_numpy() for s in lo], 0), y, None)[0] if lo else np.nan
         f_hi = scores(np.mean([sd[s][pc].to_numpy() for s in hi], 0), y, None)[0] if hi else np.nan
         given = dict(f.rsplit("=", 1) for f in a.floor)
-        probs[n], floors[n] = allp, abs(f_lo - f_hi) if lo and hi else float(given.get(n, "nan"))
+        pairp = np.mean([d[pc].to_numpy() for s, d in sd.items() if s < a.pair_seeds], 0) if a.pair_seeds else allp
+        probs[n], floors[n] = pairp, abs(f_lo - f_hi) if lo and hi else float(given.get(n, "nan"))
         print(f"{n:16s} {len(sd):5d} {scores(allp, y, None)[0]:.4f}  {f_lo:.4f}   {f_hi:.4f}  {floors[n]:.4f}")
     y = ref.y.to_numpy()
     dialog = ref.utt_id.str.rsplit("_", n=1).str[0].to_numpy()
     rng = np.random.default_rng(0)
     if a.pairs:
-        print("\npair (all seeds; * = interval excludes 0; COUNTS = also above both seed floors)")
+        print(f"\npair ({f'seeds 0-{a.pair_seeds - 1}' if a.pair_seeds else 'all seeds'}; * = interval excludes 0; "
+              "COUNTS = also above both seed floors)")
     for p in a.pairs:
         x, z = p.split(":")
         pt, lo, hi = boot_diff(probs[x], probs[z], y, dialog, a.n_boot, rng)

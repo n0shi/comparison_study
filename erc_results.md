@@ -1223,3 +1223,63 @@ features (all count).
     MELD's short English lines. The video costs nothing and gives nothing (−0.3),
     and context on top of its vectors adds nothing on MELD (+0.2), as on our
     features.
+
+## W3 on the dialogues: plan (written 2026-12-14, before any of its runs)
+
+**What W3 was on EXIST.** W2 with its two content relations (field–frame
+`grounds`, field–speech `paraphrases`, chosen there by SigLIP 2 / BGE-M3
+similarity) chosen instead by Qwen3-VL-30B-A3B-Instruct; the structural relations
+stayed. The final prompt (v4) shows the 4 moments' middle frames, their speech and
+the 4 description fields; for each field it writes a short evidence first, then
+scores every moment 0 / 1 / 2; an edge = a 2. No budget: v2 / v3 allowed at most 2
+moments per list and produced a position bias (moment 1 chosen far more often),
+because most videos show one scene in all four frames. With no budget, 91 % of
+(video, field) pairs link all 4 frames.
+
+**In the dialogue.** W2's context edges (every turn within ±window, typed by
+speaker and direction) are a rule, as W2's content edges were on EXIST; W3 lets
+the same model choose them. Per target turn the model reads up to the 10
+previous turns and the target (speakers as letters A, B, C … in order of first
+appearance; no names, no labels, no audio or video) and, evidence first, scores
+each earlier turn: 2 = the target specifically responds to, answers, continues
+or refers to it; 1 = only the same general topic; 0 = no link. It is told not to
+judge feelings, only links between what is said. Same model, greedy decoding,
+JSON-constrained output, up to 2 retries (temperature 0.3), no budget (EXIST's
+lesson). Every utterance of every split gets its call (the edges use no label,
+as on EXIST, train and test alike). `src/erc_w3_edges.py`,
+`cluster/erc_w3_edges.slurm`, outputs `outputs/erc/w3/<dataset>_edges.jsonl`
+(stay on Perun).
+
+- **Why text only.** On EXIST the edges linked text to frames and speech, so the
+  model had to see them. Between turns the link is in what is said; our faces,
+  DenseNet and video vectors added nothing on either dataset, and one frame per
+  turn would mean 11 images per call. A variant with frames is not part of this
+  plan.
+- **Graph.** `same` (t_i <-> a_i) as W2; for every linked pair (j earlier, i
+  target) the edge j -> i (`self_past` / `other_past` for i) and i -> j
+  (`self_fut` / `other_fut` for j), in both modalities, as W2 types them. W3
+  replaces W2's window; nothing of it is kept. The approach's own setting is the
+  cap: links with i − j <= 5 or <= 10 (W2's chosen windows: 5 on IEMOCAP, 10 on
+  MELD).
+- **W3rnd (control).** Per target turn the same number of earlier turns as W3
+  linked under the same cap, drawn at random from the same candidates (seeded by
+  the dialogue), typed the same way: does the model's choice matter, or only how
+  sparse the graph is?
+- **Smoke first (no labels, no scores).** 300 target turns (150 IEMOCAP sessions
+  1-4, 150 MELD train), aggregates only: parse failures, share of 0 / 1 / 2,
+  targets with every candidate a 2 and with none, mean links per target, share of
+  2 by distance 1-10 and by same / other speaker. The prompt may change only on
+  these numbers, before the full run, and each change is written here.
+- **Training and test.** The same search as every approach (16 trials, the loss
+  among the settings, 3 seeds per trial on dev; `erc_search.py`), own setting the
+  cap {5, 10} drawn with seed 2027, trial 0 = cap 10. Test once with the chosen
+  trial, seeds 0-4 (the user's rule), on both datasets (text robertaft + WavLM,
+  the search's features).
+- **Reading.** Pairs on seeds 0-4 of both sides (the others' `_stuned` runs have
+  seeds 0-9; only 0-4 are used, so the ensembles are the same size): W3 − W2
+  (does the model's choice beat the window), W3 − W3rnd (beat a random choice of
+  the same size), W3 − C1, W3 − C5. W3 and W3rnd have no floor of their own; a
+  difference counts when its dialogue-bootstrap interval excludes 0 and it exceeds
+  the larger floor of the other side and W2 (IEMOCAP 0.9, MELD 0.6 points).
+  Edge density against W2's (links per turn) is reported with the edge statistics
+  and the cost (GPU hours of the edge build).

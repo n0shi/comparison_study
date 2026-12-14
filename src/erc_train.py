@@ -90,7 +90,8 @@ def load_feat(path: Path, ids: np.ndarray, layer: int | None = None, by_id: bool
 
 
 def make_dialogues(df: pd.DataFrame, feats: dict, cls: list[str], approach: str, window: int,
-                   nbr: dict | None = None, only: set | None = None, hyper_block: int = eg.HYPER_BLOCK) -> list:
+                   nbr: dict | None = None, only: set | None = None, hyper_block: int = eg.HYPER_BLOCK,
+                   w3: dict | None = None, w3_cap: int = 10) -> list:
     """df: utt_id, dialog, turn, speaker, y (class index, -1 = context only), soft (JSON), split, session.
     nbr (B1 / B1N / B4, erc_neighbors.py): per table row, "idx" (N, k) neighbour rows, "sim" (N, k)
     and "x" (N, F) neighbour node features; or "theme" (N,) and "theme_x" (C, F). only: dialogue ids."""
@@ -121,7 +122,11 @@ def make_dialogues(df: pd.DataFrame, feats: dict, cls: list[str], approach: str,
                     shift[k] = int(y[k] != prev[spk_codes[k]])
                 prev[spk_codes[k]] = y[k]
         d[mods[0]].shift = torch.from_numpy(shift).long()
-        for et, (ei, at) in eg.build(spk_codes, approach, mods, window, str(dialog)).items():
+        links = None
+        if approach in eg.W3_APPROACHES:              # the VLM's links (erc_w3_edges.py), as turn positions
+            pos = {u: k for k, u in enumerate(g.utt_id)}
+            links = np.array([(pos[c], pos[u]) for u in g.utt_id for c in w3.get(u, [])], np.int64).T.reshape(2, -1)
+        for et, (ei, at) in eg.build(spk_codes, approach, mods, window, str(dialog), links, w3_cap).items():
             d[et].edge_index = torch.from_numpy(ei)
             d[et].edge_attr = torch.from_numpy(at)
         n = len(rows)
@@ -459,6 +464,8 @@ def main() -> None:
     ap.add_argument("--w4_k", type=int, default=W4_K, help="W4: neighbours kept per node")
     ap.add_argument("--w4_tau", type=float, default=W4_TAU, help="W4: softmax temperature")
     ap.add_argument("--hyper_block", type=int, default=eg.HYPER_BLOCK, help="W5: turns per block hyperedge")
+    ap.add_argument("--w3_cap", type=int, default=10, help="W3 / W3rnd: keep the VLM's links within this many turns")
+    ap.add_argument("--w3_edges", default=None, help="W3 / W3rnd: default outputs/erc/w3/<dataset>_edges.jsonl")
     ap.add_argument("--nbr_k", type=int, default=5, help="B1 / B1N: neighbours per utterance (EXIST tuning chose 5)")
     ap.add_argument("--n_themes", type=int, default=16, help="B4: k-means clusters (EXIST tuning chose 16)")
     ap.add_argument("--save_models", action="store_true", help="write each fold's chosen weights (for the analysis)")
@@ -533,8 +540,23 @@ def main() -> None:
                                        "class_weight", "pre_gru", "loss", "w4_k", "w4_tau", "hyper_block",
                                        "nbr_k", "n_themes"]}
     nbr_app = a.approach in eg.NBR_APPROACHES
+    w3 = None
+    if a.approach in eg.W3_APPROACHES:
+        import erc_w3_edges
+        require(a.features == "ours", "W3 edges exist for our tracks")
+        src = Path(a.w3_edges or f"outputs/erc/w3/{a.dataset}_edges.jsonl")
+        require(src.is_file(), f"{src} exists (erc_w3_edges.py)")
+        w3 = erc_w3_edges.links(src, a.w3_cap)
+        first = set(df.sort_values("turn").groupby("dialog").utt_id.first())
+        need = set(df.utt_id) - first
+        cover = len(need & set(w3)) / max(len(need), 1)
+        require(cover >= 0.995, f"{src.name} covers the turns that have earlier turns", expected=">= 99.5 %",
+                found=f"{cover:.2%}")
+        print(f"W3 links from {src} (cap {a.w3_cap}): {sum(map(len, w3.values()))} links for {len(w3)} turns, "
+              f"coverage {cover:.2%}")
     # B1 / B1N / B4 link to the fold's training utterances, so their dialogues are rebuilt per fold below
-    dialogs = make_dialogues(df, feats, cls, "W2" if nbr_app else a.approach, a.window, hyper_block=a.hyper_block)
+    dialogs = make_dialogues(df, feats, cls, "W2" if nbr_app else a.approach, a.window, hyper_block=a.hyper_block,
+                             w3=w3, w3_cap=a.w3_cap)
     n_edges = sum(int(d[et].edge_index.shape[1]) for d in dialogs for et in d.edge_types)
     print(f"{a.approach} {tag_data}: {len(dialogs)} dialogues, {int((df.y >= 0).sum())} targets, classes {cls}, "
           f"modalities {in_dims}, {n_edges} edges in all, window {a.window}, device {device}")
