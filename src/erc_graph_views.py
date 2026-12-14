@@ -232,7 +232,7 @@ def draw_dialogue(out: Path, dialog: str, views: dict, df: pd.DataFrame) -> None
                                  color="#2F5FA0", lw=0.4 + 1.2 * x.weight, alpha=0.7))
             ax.set_ylim(-1, max(3, g.pos.max() * 0.45))
         elif name == "W5":
-            e = r[(r.kind == "hyper") & (r.dialog == dialog)]
+            e = r[(r.kind == "hyper") & (r.dialog == dialog)].astype({"src": int, "dst": int})
             for lvl, (kind, grp) in enumerate(e.groupby("rel")):
                 for h, m in grp.groupby("src"):
                     ps = sorted(pos[t] for t in m.dst if t in pos)
@@ -243,8 +243,8 @@ def draw_dialogue(out: Path, dialog: str, views: dict, df: pd.DataFrame) -> None
                         ax.scatter(ps, [1.1 + 0.4 * h] * len(ps), s=6, color="#6B7385")
             ax.set_ylim(-1, 3)
         else:
-            e = r[(r.kind == "nbr") if name == "B1" else ((r.kind == "b3") & r.kept & (r.seed == 0))]
-            e = e[e.dst.isin(rows)]
+            e = r[(r.kind == "nbr") if name == "B1" else ((r.kind == "b3") & (r.kept == True) & (r.seed == 0))]
+            e = e[e.dst.isin(rows)].astype({"src": int, "dst": int})
             for t, grp in e.groupby("dst"):
                 for k, src in enumerate(grp.src):
                     lb = df.lab.iloc[src] if src < len(df) else np.nan
