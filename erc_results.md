@@ -1418,8 +1418,17 @@ sides; floors as planned, the larger of the other side's and W2's):
 - Against chance pairs: W4's links are the same speaker ×2.0 / ×1.8 and share a
   content word ×2.5 / ×1.6; B1's neighbours share a content word ×10.8 / ×8.2.
   W2 and W5 show nothing beyond chance.
-- B3's scorer stays at the cosine (correlation 0.998 after training): it keeps
-  essentially B1's neighbours.
+- B3's scorer stays at the cosine (Spearman 0.997 IEMOCAP, 0.993 MELD on test;
+  98.6 % / 97.7 % of what it keeps is in the cosine top 10; weight share text /
+  audio 0.50 / 0.50): it keeps B1's neighbours, with the same emotion share
+  (0.468 / 0.548).
+- W3's links (job 209482): 1.5 / 1.4 per turn, all to earlier turns; against
+  chance pairs the other speaker (same speaker ×0.56 / ×0.79) and a shared
+  content word (×2.4 / ×2.2), the same emotion ×1.00 on IEMOCAP (lift vs the
+  window 1.00) and ×1.17 on MELD (W3rnd 1.14 there: short dialogues).
+- Relation types with W3 and B3 (job 209484, 400 pairs each): W3's pairs are
+  replies more often than W2's (IEMOCAP: answers 17 % vs 11 %, no relation 4 %
+  vs 12 %; MELD 14 % vs 12 %, 11 % vs 22 %); W3rnd lies between. B3 = B1.
 
 **Named themes and links** (job 209468, every answer parsed):
 
@@ -1452,6 +1461,8 @@ sides; floors as planned, the larger of the other side's and W2's):
 72. **What the structures share.** Only the learned within-dialogue links (W4:
     the speaker's own thread with shared words) and the neighbours (B1/B3: shared
     words, same kind of utterance) connect turns of the same emotion more than
-    chance; the hand-made window and hyperedges do not. The themes say why the
+    chance; the hand-made window and hyperedges do not. The VLM's reply links
+    are real replies (fewer "no relation" pairs than the window's) but link the
+    other speaker, and the emotion does not pass along a reply on IEMOCAP. The themes say why the
     between-example graphs work on IEMOCAP: its clusters are the acted scenes, and
     a scene nearly gives the emotion.
