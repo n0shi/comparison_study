@@ -503,7 +503,8 @@ def write_views(a, folds, in_dims, n_out, hp, aux_dims, run_dir, device, mods, w
                 recs += [dict(kind="b3", seed=seed, src=int(s_), dst=int(t_), cos=float(c), weight=float(v),
                               kept=bool(k)) for s_, t_, c, v, k in zip(src, dst, cos, sc, keep)]
         if a.approach == "B3":
-            recs.append(dict(kind="b3_weights", seed=seed, weight=model.nb_score_w.detach().pow(2).cpu().numpy().tolist()))
+            recs.append(dict(kind="b3_weights", seed=seed, parts={m: in_dims[m] for m in sorted(in_dims)},
+                             weight=model.nb_score_w.detach().pow(2).cpu().numpy().tolist()))
     f = out / f"{a.approach}{a.tag}.jsonl"
     with open(f, "w", encoding="utf-8", newline=LF) as fh:
         for r in recs:
