@@ -37,7 +37,9 @@ from common import require, setup_stdout
 
 UTTS = {"iemocap": ("outputs/erc/iemocap_utterances.csv", "six"), "meld": ("outputs/erc/meld_utterances.csv", "seven")}
 EMO_COL = {"neu": "#9AA3B2", "hap": "#E8C547", "joy": "#E8C547", "exc": "#D9692A", "sad": "#2F5FA0",
-           "ang": "#A32D2D", "fru": "#8C564B", "sur": "#2A9D8F", "fea": "#6B3FA0", "dis": "#4C7A2F"}
+           "ang": "#A32D2D", "fru": "#8C564B", "sur": "#2A9D8F", "fea": "#6B3FA0", "dis": "#4C7A2F",
+           "neutral": "#9AA3B2", "surprise": "#2A9D8F", "anger": "#A32D2D", "sadness": "#2F5FA0",
+           "disgust": "#4C7A2F", "fear": "#6B3FA0"}                 # MELD's names
 
 
 def load(views: Path) -> dict[str, pd.DataFrame]:
