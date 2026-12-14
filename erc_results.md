@@ -1344,3 +1344,26 @@ cluster):
 Per-dialogue drawings (turns on a time axis coloured by gold emotion, arcs for the
 context edges, bands for hyperedges, the kept neighbours' labels under each turn)
 are made too, but they show one dialogue's labels, so they stay on the cluster.
+
+## Naming the themes and the links: plan (written 2026-12-14, before its runs)
+
+The user's request: the drawings are hard to read; say in words what the
+hyperedges and the chosen links share. Descriptive, chooses nothing
+(`src/concept_labels.py`, `cluster/concept_labels.slurm`). The same Qwen3-VL-30B-A3B,
+text only, greedy, JSON-constrained:
+
+- **Themes (B4).** EXIST: k-means (16, B4's most chosen size, seed 0) of the BGE-M3
+  TARGET vectors of the 2508 training videos (one clustering of all of them, not
+  the per-fold ones the model used). IEMOCAP / MELD: B4's own k-means of the
+  training utterances (32 / 16 themes, seed 0). For each theme the model reads up
+  to 25 random members and writes a label (<= 8 words) and a description (<= 25
+  words); next to it the theme's size and label distribution (EXIST: the mean soft
+  P(sexist) of task 3.1).
+- **Links.** Up to 400 random linked pairs per dialogue model on the test dialogues
+  (W2, W3, W3rnd, W4 with weight >= 0.2, B1, B3); the model picks one of 7 relation
+  types (answers A's question, agrees / acknowledges, disagrees, continues or
+  elaborates, same topic or words, same kind of utterance, no clear relation).
+  Per model: the share of each type, and per type how often the pair shares the
+  gold emotion.
+- The member texts go only to the model on the cluster; the generated labels and
+  the counts leave it (the user agreed on 2026-12-14).
