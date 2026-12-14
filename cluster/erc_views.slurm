@@ -27,5 +27,6 @@ for DS in ${DATASETS:-iemocap meld}; do
         fi
         python src/erc_search.py --dataset "$DS" --approach "$A" --wavlm_layer "$L" --reuse --views "$V"
     done
-    python src/erc_graph_views.py --dataset "$DS" --views "$V"
+    # matplotlib lives in another env (exist_vt has none)
+    /mnt/project/perun2601420/envs/exist_asr/bin/python src/erc_graph_views.py --dataset "$DS" --views "$V"
 done
