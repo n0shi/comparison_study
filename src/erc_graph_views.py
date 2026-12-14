@@ -178,6 +178,89 @@ def neighbour_stats(views: dict, df: pd.DataFrame, ds: str) -> tuple[list[dict],
     return out, weights
 
 
+STOP = set("""the a an and or but if then so to of in on at for with from by as is are was were be been am i you he she
+it we they me him her us them my your his its our their this that these those what which who whom whose do does did
+not no yes yeah okay ok oh just like know mean well right there here have has had will would can could should get
+got go going gonna want really very too all any some one about out up down now than when where why how just don't
+i'm it's that's you're can't didn't""".split())
+
+
+def _words(t: str) -> set:
+    import re
+    return {w for w in re.findall(r"[a-z']+", str(t).lower()) if len(w) >= 3 and w not in STOP}
+
+
+def pair_features(src: np.ndarray, dst: np.ndarray, df: pd.DataFrame) -> pd.DataFrame:
+    """Plain properties of linked pairs (src = the turn listened to, dst = the turn it informs)."""
+    spk, lab, txt = df.speaker.to_numpy(), df.lab.to_numpy(), df.text.to_numpy()
+    n_w = df.text.str.split().str.len().to_numpy()
+    both = pd.notna(lab[src]) & pd.notna(lab[dst])
+    words = df.text.map(_words).to_numpy()
+    return pd.DataFrame({
+        "same speaker": spk[src] == spk[dst],
+        "same emotion": np.where(both, lab[src] == lab[dst], np.nan),
+        "listened-to turn is a question": np.array(["?" in str(t) for t in txt[src]]),
+        "target is short (<= 3 words)": n_w[dst] <= 3,
+        "listened-to turn is short (<= 3 words)": n_w[src] <= 3,
+        "they share a content word": np.array([len(words[a] & words[b]) > 0 for a, b in zip(src, dst)]),
+    })
+
+
+def profile(views: dict, df: pd.DataFrame, ds: str, window: int, rng) -> pd.DataFrame:
+    """Each approach's links against chance pairs of the same targets (erc_results.md, the views plan):
+    context links against every earlier turn within `window` (W4: every other turn of the dialogue),
+    neighbours against random labelled training utterances."""
+    pos, dia = df.pos.to_numpy(), df.dialog.to_numpy()
+    order = df.groupby("dialog").apply(lambda g: g.index.to_numpy()[np.argsort(g.pos.to_numpy())],
+                                       include_groups=False)
+    train = np.flatnonzero(((df.session != 5) if ds == "iemocap" else (df.split == "train")).to_numpy()
+                           & df.lab.notna().to_numpy())
+    sets = []
+    for name in ("W2", "W3", "W3rnd", "W4"):
+        if name in views:
+            e = context_rows(name, views[name], df)
+            if name == "W4":
+                e = e.groupby(["src", "dst"], as_index=False).weight.sum()
+            cs, cd = [], []
+            for i in np.unique(e.dst):
+                rows = order[dia[i]]
+                js = [j for j in rows if j != i] if name == "W4" else list(rows[max(0, pos[i] - window):pos[i]])
+                cs += js
+                cd += [i] * len(js)
+            sets.append((name, e.src.to_numpy(), e.dst.to_numpy(), e.weight.to_numpy(), np.array(cs), np.array(cd)))
+    nbr = []
+    if "B1" in views:
+        e = views["B1"][views["B1"].kind == "nbr"].astype({"src": int, "dst": int})
+        nbr.append(("B1 (kNN neighbours)", e))
+    if "B3" in views:
+        c = views["B3"][views["B3"].kind == "b3"].astype({"src": int, "dst": int, "kept": bool})
+        nbr.append(("B3 (kept by the learned scorer)", c[c.kept & (c.seed == 0)]))
+    for name, e in nbr:
+        tg = np.unique(e.dst)
+        cd = np.repeat(tg, 20)
+        sets.append((name, e.src.to_numpy(), e.dst.to_numpy(), np.ones(len(e)), rng.choice(train, len(cd)), cd))
+    rows = []
+    for name, s_, d_, w, cs, cd in sets:
+        f, c = pair_features(s_, d_, df), pair_features(cs.astype(int), cd.astype(int), df)
+        for col in f.columns:
+            ok, okc = f[col].notna().to_numpy(), c[col].notna().to_numpy()
+            linked = float(np.average(f[col][ok].astype(float), weights=w[ok]))
+            chance = float(c[col][okc].astype(float).mean())
+            rows.append({"approach": name, "property": col, "linked": linked, "chance": chance,
+                         "ratio": linked / chance if chance > 0 else np.nan})
+    return pd.DataFrame(rows)
+
+
+def sentences(prof: pd.DataFrame) -> list[str]:
+    out = []
+    for name, g in prof.groupby("approach", sort=False):
+        g = g.assign(strength=np.abs(np.log(g.ratio.clip(lower=1e-6))))
+        parts = [f"{r.property}: {r.linked:.0%} vs {r.chance:.0%} by chance (x{r.ratio:.2f})"
+                 for r in g.sort_values("strength", ascending=False).itertuples() if r.strength > np.log(1.15)]
+        out.append(f"{name}: " + ("; ".join(parts) if parts else "no property differs from chance by 15 % or more"))
+    return out
+
+
 def plots(out: Path, ctx: pd.DataFrame, nb: pd.DataFrame, hy: pd.DataFrame, ds: str) -> None:
     import matplotlib
     matplotlib.use("Agg")
@@ -306,12 +389,20 @@ def main() -> None:
         columns=["hyperedge", "purity", "purity_shuffled"])
     nb_rows, weights = neighbour_stats(views, df, a.dataset)
     nb = pd.DataFrame(nb_rows)
-    for nm, t in (("context", ctx), ("hyper", hy), ("neighbours", nb)):
+    prof = profile(views, df, a.dataset, a.window, rng)
+    for nm, t in (("context", ctx), ("hyper", hy), ("neighbours", nb), ("profile", prof)):
         t.to_csv(out / f"views_{a.dataset}_{nm}.csv", index=False, float_format="%.4f", lineterminator="\n")
     pd.set_option("display.width", 200)
     print(ctx.drop(columns=[c for c in ctx.columns if c.startswith("dist_")]).round(3).to_string(index=False))
     print(hy.round(3).to_string(index=False))
     print(nb.round(3).to_string(index=False))
+    lines = sentences(prof)
+    lines += [f"W5 {r.hyperedge} hyperedges (a rule: " +
+              ("all turns of one speaker" if r.hyperedge == "speaker" else "consecutive turns") +
+              f"): {r.n} of mean size {r.size_mean:.1f}; label purity {r.purity:.0%} vs {r.purity_shuffled:.0%} shuffled"
+              for r in hy.itertuples()]
+    (out / f"views_{a.dataset}_profile.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print("\n".join(lines))
     if weights:
         print("B3 scorer weight share per part:", {k: round(v, 3) for k, v in weights.items()})
         (out / f"views_{a.dataset}_b3_weights.json").write_text(json.dumps(weights) + "\n", encoding="utf-8")
