@@ -278,7 +278,7 @@ def draw_dialogue(out: Path, dialog: str, views: dict, df: pd.DataFrame) -> None
     hs += [Line2D([], [], marker="o", ls="", color="#FFFFFF", mec="#333333", label="no label")]
     hs += [Line2D([], [], marker=marks[i % len(marks)], ls="", color="#FFFFFF", mec="#333333",
                   label=f"speaker {chr(65 + i)}") for i in range(len(spk))]
-    leg.legend(handles=hs, loc="center", ncol=min(len(hs), 12), frameon=False, fontsize=8,
+    leg.legend(handles=hs, loc="center", ncol=min(len(hs), 8), frameon=False, fontsize=8,
                title=f"{dialog}: turns in order; colour = gold emotion, shape = speaker", title_fontsize=8)
     fig.tight_layout()
     (out / "dialogues").mkdir(exist_ok=True)
