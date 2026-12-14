@@ -1367,3 +1367,91 @@ text only, greedy, JSON-constrained:
   gold emotion.
 - The member texts go only to the model on the cluster; the generated labels and
   the counts leave it (the user agreed on 2026-12-14).
+
+## W3 and B3 on the dialogues, what the graphs look like, the named themes: results (2026-12-14)
+
+**W3 edges, full run** (job 209448, prompt v1, every answer parsed, no retries):
+
+| | IEMOCAP | MELD |
+|---|---|---|
+| target turns | 9888 | 12276 |
+| share of scores 0 / 1 / 2 | 0.855 / 0.018 / 0.128 | 0.786 / 0.027 / 0.187 |
+| links per target (candidates) | 1.19 (9.3) | 1.10 (5.9) |
+| the previous turn linked | 66.8 % | 65.0 % |
+| no link at all | 22.0 % | 20.1 % |
+| every candidate a 2 (targets with 2+ candidates) | 1.3 % | 4.9 % |
+| share of 2, same / other speaker | 0.08 / 0.17 | 0.15 / 0.21 |
+| prompt / output tokens per turn | 525 / 50 | 409 / 39 |
+
+W2's window links each turn to about 5 turns (IEMOCAP window 5, MELD 10); W3's
+graph is four to five times sparser.
+
+**Test, seeds 0-4** (searched trials; dialogue bootstrap on seeds 0-4 of both
+sides; floors as planned, the larger of the other side's and W2's):
+
+| | IEMOCAP | MELD |
+|---|---|---|
+| W3 | 63.9 (trial 9, cap 10, ce_swfc) | 64.4 (trial 9, cap 10) |
+| W3rnd | 64.9 (trial 9, cap 10) | 64.8 (trial 3, cap 5) |
+| B3 | 68.8 (trial 4, keep 10, ce_swfc) | 65.0 (trial 4, keep 10) |
+
+| difference | IEMOCAP | MELD |
+|---|---|---|
+| W3 − W2 | **−0.057, counts** | −0.010 [−0.022, +0.002] |
+| W3 − W3rnd | −0.009 [−0.031, +0.011] | −0.004 [−0.013, +0.005] |
+| W3 − C1 | +0.013 [−0.004, +0.029] | −0.003 [−0.012, +0.008] |
+| W3 − C5 | **−0.047, counts** | −0.003 [−0.014, +0.008] |
+| W3rnd − W2 | **−0.047, counts** | −0.006 [−0.017, +0.005] |
+| B3 − B1 | −0.010 [−0.029, +0.008] | **+0.007 [+0.000, +0.013], counts** (floor 0.006) |
+| B3 − W2 | −0.008 [−0.027, +0.012] | −0.004 [−0.011, +0.002] |
+| B3 − C1 | **+0.062, counts** | +0.003 [−0.007, +0.014] |
+
+**What the graphs look like** (test models, seeds 0-4; `erc_graph_views.py`):
+
+- W2's window links turns of the same emotion no more than chance (lift 1.04
+  IEMOCAP, 1.00 MELD). W4's learned top-k does (1.19 / 1.35): ~100 % / 72 % of
+  its weight goes to the same speaker, 64 % of it (IEMOCAP) beyond 10 turns back.
+- W5's hyperedges are barely purer than with shuffled labels (speaker 0.66 vs
+  0.63, block 0.82 vs 0.78 on IEMOCAP; 1.02 / 1.04 times on MELD).
+- B1's neighbours share the turn's emotion 2.6 (IEMOCAP) / 1.9 (MELD) times
+  more often than chance.
+- Against chance pairs: W4's links are the same speaker ×2.0 / ×1.8 and share a
+  content word ×2.5 / ×1.6; B1's neighbours share a content word ×10.8 / ×8.2.
+  W2 and W5 show nothing beyond chance.
+- B3's scorer stays at the cosine (correlation 0.998 after training): it keeps
+  essentially B1's neighbours.
+
+**Named themes and links** (job 209468, every answer parsed):
+
+- EXIST themes follow the share of sexism: "gender stereotypes" 0.78, "critique of
+  feminism" 0.77, "gender and social issues" 0.69, against "personal experiences"
+  0.16 and "self-focused performance" 0.06 (mean soft P(sexist)).
+- IEMOCAP themes are the scripted / improvised scenes: "memories of fallen
+  comrades" 84 % sad, "angry confrontations" 84 % angry, the customer-service scene
+  53-59 % neutral, the college / engagement scene 52-56 % excited, plus form
+  themes ("short affirmations", "laughter").
+- MELD themes are mostly the utterance's form: "surprised reactions" 69 %
+  surprise, "positive social exchanges" 64 % joy, "conversational fragments"
+  70-84 % neutral.
+- Relation types of the linked pairs spread over every type for every model
+  (IEMOCAP W2: disagrees 28 %, agrees 22 %, continues 13 %, answers 11 %, none
+  12 %; W4 similar); W4's pairs share the gold emotion more often than W2's in
+  each type (e.g. agrees 0.83 vs 0.71). For B1 (pairs across dialogues) the types
+  other than "same kind of utterance" do not apply; the model still often answers
+  "agrees" (an artefact).
+
+70. **The VLM's choice of reply links does not help ERC.** On IEMOCAP W3 loses
+    5.7 points to W2's window and does not beat a random choice of the same size
+    (−0.9, inside the floor); W3rnd loses as much. On MELD, where no context
+    model beats C1, W3 is inside the noise of everything (−1.0 against W2, n.s.). The sparse graph (1.2 links a
+    turn against W2's ~5) is what costs, not which links are chosen. W3 is no
+    better than no context (C1 +1.3, does not count).
+71. **The learned neighbour choice equals the kNN.** B3's scorer stays at the
+    cosine; B3 − B1 is −1.0 (IEMOCAP, not counting) and +0.7 (MELD, counts by
+    0.1 point at the floor, interval touching 0).
+72. **What the structures share.** Only the learned within-dialogue links (W4:
+    the speaker's own thread with shared words) and the neighbours (B1/B3: shared
+    words, same kind of utterance) connect turns of the same emotion more than
+    chance; the hand-made window and hyperedges do not. The themes say why the
+    between-example graphs work on IEMOCAP: its clusters are the acted scenes, and
+    a scene nearly gives the emotion.
