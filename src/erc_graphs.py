@@ -28,6 +28,10 @@ on the dialogues: plan"):
            "hs" (one per speaker: all of that speaker's utterances) and "hw"
            (one per block of 5 consecutive turns); member -> hyperedge mean,
            hyperedge -> member messages (erc_train.py)
+  B3       B1 with learned links (EXIST's B3): the B3_POOL nearest training
+           utterances of other dialogues are candidates; a scorer in the model
+           (a weighted cosine, 4 weight vectors, init = the plain cosine) keeps
+           each turn's keep_k best, its score a second edge attribute
   B1, B1N, B4   W2 plus links to other dialogues' training utterances
            (erc_train.py with erc_neighbors.py): kNN neighbours with
            (B1) or without (B1N) their labels; B4 the utterance's theme
@@ -52,7 +56,8 @@ import numpy as np
 
 CTX_SPK = ["self_past", "self_fut", "other_past", "other_fut"]
 CTX_DIR = ["past", "fut"]
-NBR_APPROACHES = ["B1", "B1N", "B4"]          # W2 + links to training utterances of other dialogues
+NBR_APPROACHES = ["B1", "B1N", "B3", "B4"]    # W2 + links to training utterances of other dialogues
+B3_POOL = 50                                 # B3: candidates per turn (EXIST's pool); the model keeps keep_k
 W3_APPROACHES = ["W3", "W3rnd"]               # context links chosen by the VLM (erc_w3_edges.py) / at random
 GRAPH_APPROACHES = ["C1", "C2", "C3", "W2", "W2nospk", "W1", "W4", "W5"] + NBR_APPROACHES + W3_APPROACHES
 APPROACHES = ["C0", "C5"] + GRAPH_APPROACHES
@@ -65,7 +70,7 @@ def ctx_rels(approach: str) -> list[str]:
 
 def aux_types(approach: str) -> list[str]:
     """node types that are not modalities (no readout): hyperedges, neighbours, themes."""
-    return {"W5": ["hs", "hw"], "B1": ["nb"], "B1N": ["nb"], "B4": ["th"]}.get(approach, [])
+    return {"W5": ["hs", "hw"], "B1": ["nb"], "B1N": ["nb"], "B3": ["nb"], "B4": ["th"]}.get(approach, [])
 
 
 def edge_types(approach: str, mods: list[str]) -> list[tuple[str, str, str]]:
@@ -79,7 +84,7 @@ def edge_types(approach: str, mods: list[str]) -> list[tuple[str, str, str]]:
     if approach == "W5":
         return same + [(h, "hyper", m) for h in ("hs", "hw") for m in mods]
     out = [(m, r, m) for m in mods for r in ctx_rels(approach)] + same
-    if approach in ("B1", "B1N"):
+    if approach in ("B1", "B1N", "B3"):
         out += [("nb", "nbr", m) for m in mods]
     if approach == "B4":
         out += [("th", "theme", m) for m in mods]

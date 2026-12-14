@@ -70,6 +70,8 @@ CLASSES = {"six": ["neu", "hap", "sad", "ang", "exc", "fru"], "four": ["neu", "h
 UTTS_IEMOCAP = "outputs/erc/iemocap_utterances.csv"
 MAX_SPK = 8
 HEADS = 4
+SCORE_HEADS = 4            # B3: weight vectors of the learned scorer (EXIST's)
+NB_TABLE: dict | None = None   # B3: {"x": (N, F) every row's vector + one-hot label, "unit": (N, D) its unit vector}
 LF = chr(10)
 
 
@@ -136,9 +138,13 @@ def make_dialogues(df: pd.DataFrame, feats: dict, cls: list[str], approach: str,
                 for m in mods:
                     d[h, "hyper", m].edge_index = torch.from_numpy(mem[[1, 0]].copy())
                     d[h, "hyper", m].edge_attr = torch.zeros(mem.shape[1], 1)
-        if approach in ("B1", "B1N"):                 # k neighbour nodes per turn
+        if approach in ("B1", "B1N", "B3"):           # k neighbour nodes per turn (B3: the candidates)
             k = nbr["idx"].shape[1]
-            d["nb"].x = torch.from_numpy(nbr["x"][nbr["idx"][rows].reshape(-1)])
+            d["nb"].row = torch.from_numpy(nbr["pool"][nbr["idx"][rows].reshape(-1)])   # table rows (views)
+            if approach == "B3":                      # features from the model's table (NB_TABLE)
+                d["nb"].num_nodes = n * k
+            else:
+                d["nb"].x = torch.from_numpy(nbr["x"][nbr["idx"][rows].reshape(-1)])
             dst = np.repeat(np.arange(n), k)
             for m in mods:
                 d["nb", "nbr", m].edge_index = torch.from_numpy(np.stack([np.arange(n * k), dst]).astype(np.int64))
@@ -209,9 +215,10 @@ def make_model(in_dims: dict, n_out: int, hp: dict, approach: str, aux_dims: dic
             return self.mlp(torch.cat([x_i, x_j - x_i], -1))
 
     class RelConv(nn.Module):
-        def __init__(self):
+        def __init__(self, edge_dim: int = 1):
             super().__init__()
-            self.gat = GATv2Conv(d, d // HEADS, heads=HEADS, edge_dim=1, add_self_loops=False, dropout=hp["dropout"])
+            self.gat = GATv2Conv(d, d // HEADS, heads=HEADS, edge_dim=edge_dim, add_self_loops=False,
+                                 dropout=hp["dropout"])
             self.diff = EdgeDiff() if hp["msg"] == "gat+diff" else None
 
         def forward(self, x, edge_index, edge_attr=None):
@@ -231,7 +238,8 @@ def make_model(in_dims: dict, n_out: int, hp: dict, approach: str, aux_dims: dic
                 self.w4_q = nn.ModuleList([nn.ModuleDict({m: nn.Linear(d, d) for m in mods}) for _ in range(n_layers)])
                 self.w4_v = nn.ModuleList([nn.ModuleDict({m: nn.Linear(d, d) for m in mods}) for _ in range(n_layers)])
             self.convs = nn.ModuleList([
-                HeteroConv({et: RelConv() for et in ets}, aggr="mean") if ets else None
+                HeteroConv({et: RelConv(2 if approach == "B3" and et[1] == "nbr" else 1) for et in ets},
+                           aggr="mean") if ets else None
                 for _ in range(n_layers)])
             self.own = nn.ModuleList([nn.ModuleDict({m: nn.Linear(d, d) for m in mods}) for _ in range(n_layers)])
             self.norms = nn.ModuleList([nn.ModuleDict({m: nn.LayerNorm(d) for m in mods}) for _ in range(n_layers)])
@@ -247,7 +255,13 @@ def make_model(in_dims: dict, n_out: int, hp: dict, approach: str, aux_dims: dic
             self.head = nn.Sequential(nn.Linear(width, d), nn.GELU(), nn.Dropout(hp["dropout"]),
                                       nn.Linear(d, n_out))
             self.shift_head = nn.Linear(width, 1) if hp["shift_aux"] > 0 else None
+            if approach == "B3":                     # the learned scorer (EXIST's B3), after the shared modules
+                self.register_buffer("nb_table", torch.from_numpy(NB_TABLE["x"]), persistent=False)
+                self.register_buffer("nb_unit", torch.from_numpy(NB_TABLE["unit"]), persistent=False)
+                self.nb_score_w = nn.Parameter(torch.ones(SCORE_HEADS, NB_TABLE["unit"].shape[1]))
             self.z = None
+            self.rec = None                          # --views: a list that collects the edges the model uses
+            self._rows = None
 
         def seq(self, gru, z, b):
             """run a BiGRU over each dialogue's nodes (in dialogue order within each graph)."""
@@ -272,6 +286,9 @@ def make_model(in_dims: dict, n_out: int, hp: dict, approach: str, aux_dims: dic
                     s = qs @ qs.T - 1e4 * torch.eye(n, device=x.device)
                     val, idx = s.topk(min(hp["w4_k"], n - 1), dim=1)
                     w = torch.softmax(val / hp["w4_tau"], dim=1)
+                    if self.rec is not None:
+                        r = self._rows[start:start + n].cpu().numpy()
+                        self.rec.append(("w4", li, m, r, r[idx.cpu().numpy()], w.detach().cpu().numpy()))
                     out.append((w.unsqueeze(-1) * v[start:start + n][idx]).sum(1))
                 start += n
             return torch.cat(out)
@@ -282,9 +299,31 @@ def make_model(in_dims: dict, n_out: int, hp: dict, approach: str, aux_dims: dic
                 z0 = torch.cat([h[m] for m in mods], 1)
                 z0 = self.pre_norm(z0 + self.drop(self.seq(self.pre_gru, z0, b)))
                 h = dict(zip(mods, torch.split(z0, d, 1)))
-            h_aux = {a: self.norm_aux[a](self.inp_aux[a](self.feat_drop(b[a].x))) for a in aux_dims}
+            self._rows = b[mods[0]].row
+            h_aux = {a: self.norm_aux[a](self.inp_aux[a](self.feat_drop(
+                self.nb_table[b[a].row] if approach == "B3" and a == "nb" else b[a].x))) for a in aux_dims}
             ei_d = {et: b[et].edge_index for et in ets}
             ea_d = {et: b[et].edge_attr for et in ets}
+            if approach == "B3":                      # keep each turn's keep_k best candidates by the learned score
+                et0 = ("nb", "nbr", mods[0])
+                src, dst = ei_d[et0]
+                u, v = self.nb_unit[b[mods[0]].row[dst]], self.nb_unit[b["nb"].row[src]]
+                w2 = self.nb_score_w.pow(2).t()                         # (dims, heads)
+                sc = ((u * v) @ w2 / (((u * u) @ w2).clamp_min(1e-12).sqrt()
+                                      * ((v * v) @ w2).clamp_min(1e-12).sqrt())).mean(1)
+                grp = sc.view(-1, eg.B3_POOL)                            # edges come in blocks of B3_POOL per turn
+                assert bool((dst.view(-1, eg.B3_POOL) == dst.view(-1, eg.B3_POOL)[:, :1]).all())
+                keep = torch.zeros_like(grp, dtype=torch.bool)
+                keep.scatter_(1, grp.detach().topk(hp["keep_k"], dim=1).indices, True)
+                keep = keep.view(-1)
+                for m in mods:
+                    et = ("nb", "nbr", m)
+                    ea_d[et] = torch.cat([ea_d[et][keep], sc[keep].unsqueeze(-1)], 1)
+                    ei_d[et] = ei_d[et][:, keep]
+                if self.rec is not None:
+                    self.rec.append(("b3", b[mods[0]].row[dst].cpu().numpy(), b["nb"].row[src].cpu().numpy(),
+                                     1 - b[et0].edge_attr[:, 0].cpu().numpy(), sc.detach().cpu().numpy(),
+                                     keep.cpu().numpy()))
             for li, (conv, own, norm) in enumerate(zip(self.convs, self.own, self.norms)):
                 hh = {**h, **h_aux}
                 for a in hyper:                       # W5: a hyperedge = the mean of its members (all modalities)
@@ -419,6 +458,59 @@ def run_fold(train: list, evals: list, in_dims: dict, n_out: int, hp: dict, appr
     return p, rows, best_ep
 
 
+def write_views(a, folds, in_dims, n_out, hp, aux_dims, run_dir, device, mods, w3) -> None:
+    """--views: the edges each saved test model uses, as table rows (erc_graph_views.py reads them).
+    kinds: graph (the built context edges, text -> text), hyper (W5 membership: hyperedge kind and index),
+    nbr (B1 / B1N: the kNN neighbours), w4 (the learned top-k per layer and modality, softmax weight),
+    b3 (every candidate: cosine, learned score, kept)."""
+    import torch
+    from torch_geometric.loader import DataLoader
+    require(a.test and len(folds) == 1, "--views reads the test run (--test)")
+    train, evals, held, _ = folds[0]
+    out = Path(a.views)
+    out.mkdir(parents=True, exist_ok=True)
+    m0 = mods[0]
+    recs = []
+    for d in evals:                                   # the structure built before the model (seed-free)
+        rows = d[m0].row.numpy()
+        for et in d.edge_types:
+            s_, r_, t_ = et
+            ei = d[et].edge_index.numpy()
+            if s_ == t_ == m0:
+                recs += [dict(kind="graph", rel=r_, src=int(rows[i]), dst=int(rows[j])) for i, j in ei.T]
+            elif r_ == "hyper" and t_ == m0:
+                recs += [dict(kind="hyper", rel=s_, src=int(h), dst=int(rows[j]), dialog=d.dialog) for h, j in ei.T]
+            elif r_ == "nbr" and t_ == m0 and a.approach != "B3":
+                nb = d["nb"].row.numpy()
+                recs += [dict(kind="nbr", rel=r_, src=int(nb[i]), dst=int(rows[j])) for i, j in ei.T]
+    for seed in a.seeds:
+        p = run_dir / f"model_seed{seed}_fold{held}.pt"
+        require(p.is_file(), f"{p} exists (a --test --save_models run)")
+        model = make_model(in_dims, n_out, hp, a.approach, aux_dims)
+        model.load_state_dict(torch.load(p, map_location="cpu"))
+        model.to(device).eval()
+        model.rec = []
+        with torch.no_grad():
+            for b in DataLoader(evals, batch_size=32):
+                model(b.to(device))
+        for r in model.rec:
+            if r[0] == "w4":
+                _, li, m, dst, src, w = r
+                recs += [dict(kind="w4", seed=seed, layer=li, mod=m, src=int(src[i, j]), dst=int(dst[i]),
+                              weight=float(w[i, j])) for i in range(src.shape[0]) for j in range(src.shape[1])]
+            elif r[0] == "b3":
+                _, dst, src, cos, sc, keep = r
+                recs += [dict(kind="b3", seed=seed, src=int(s_), dst=int(t_), cos=float(c), weight=float(v),
+                              kept=bool(k)) for s_, t_, c, v, k in zip(src, dst, cos, sc, keep)]
+        if a.approach == "B3":
+            recs.append(dict(kind="b3_weights", seed=seed, weight=model.nb_score_w.detach().pow(2).cpu().numpy().tolist()))
+    f = out / f"{a.approach}{a.tag}.jsonl"
+    with open(f, "w", encoding="utf-8", newline=LF) as fh:
+        for r in recs:
+            fh.write(json.dumps(r) + LF)
+    print(f"views: {len(recs)} records -> {f}")
+
+
 def main() -> None:
     setup_stdout()
     ap = argparse.ArgumentParser()
@@ -467,6 +559,9 @@ def main() -> None:
     ap.add_argument("--w3_cap", type=int, default=10, help="W3 / W3rnd: keep the VLM's links within this many turns")
     ap.add_argument("--w3_edges", default=None, help="W3 / W3rnd: default outputs/erc/w3/<dataset>_edges.jsonl")
     ap.add_argument("--nbr_k", type=int, default=5, help="B1 / B1N: neighbours per utterance (EXIST tuning chose 5)")
+    ap.add_argument("--keep_k", type=int, default=10, help="B3: candidates kept per turn by the learned scorer")
+    ap.add_argument("--views", default=None, help="no training: load the run's saved test weights (--test, "
+                    "--save_models runs) and write the edges the model uses to this folder (erc_graph_views.py)")
     ap.add_argument("--n_themes", type=int, default=16, help="B4: k-means clusters (EXIST tuning chose 16)")
     ap.add_argument("--save_models", action="store_true", help="write each fold's chosen weights (for the analysis)")
     ap.add_argument("--tag", default="", help="suffix of the run folder, e.g. _w5")
@@ -538,7 +633,7 @@ def main() -> None:
     hp = {k: getattr(a, k) for k in ["hidden", "layers", "dropout", "feat_dropout", "lr", "weight_decay",
                                        "batch", "epochs", "patience", "target", "msg", "shift_aux",
                                        "class_weight", "pre_gru", "loss", "w4_k", "w4_tau", "hyper_block",
-                                       "nbr_k", "n_themes"]}
+                                       "nbr_k", "n_themes", "keep_k"]}
     nbr_app = a.approach in eg.NBR_APPROACHES
     w3 = None
     if a.approach in eg.W3_APPROACHES:
@@ -579,6 +674,11 @@ def main() -> None:
     if nbr_app:
         import erc_neighbors as en
         vec = en.utt_vectors(feats, np.arange(len(df)))
+        if a.approach == "B3":                        # every row's node vector: the pool rows are the fold's
+            global NB_TABLE
+            yy = df.y.to_numpy()
+            lab_all = np.where((yy >= 0)[:, None], np.eye(len(cls), dtype=np.float32)[np.clip(yy, 0, None)], 0.0)
+            NB_TABLE = {"x": np.concatenate([vec, lab_all], 1).astype(np.float32), "unit": vec}
         dia = df.dialog.to_numpy()
         rebuilt = []
         for train, evals, held, val in folds:
@@ -589,11 +689,12 @@ def main() -> None:
                 centres, dist = en.themes(vec[pool], py, len(cls), a.n_themes, seed=0)
                 nbr = {"theme": en.assign(vec, centres), "theme_x": np.concatenate([centres, dist], 1)}
             else:
-                idx, sim = en.knn(vec, dia, vec[pool], dia[pool], a.nbr_k)
+                idx, sim = en.knn(vec, dia, vec[pool], dia[pool], eg.B3_POOL if a.approach == "B3" else a.nbr_k)
                 lab = np.eye(len(cls), dtype=np.float32)[py]
                 if a.approach == "B1N":
                     lab = np.zeros_like(lab)          # the same nodes without their labels
-                nbr = {"idx": idx, "sim": sim, "x": np.concatenate([vec[pool], lab], 1)}
+                nbr = {"idx": idx, "sim": sim, "pool": pool,
+                       "x": None if a.approach == "B3" else np.concatenate([vec[pool], lab], 1)}
             keep = {d.dialog for d in train} | {d.dialog for d in evals} | {d.dialog for d in (val or [])}
             fd = {d.dialog: d for d in make_dialogues(df, feats, cls, a.approach, a.window, nbr, only=keep)}
             rebuilt.append(([fd[d.dialog] for d in train], [fd[d.dialog] for d in evals], held,
@@ -601,7 +702,7 @@ def main() -> None:
             print(f"fold {held}: pool {len(pool)} training utterances", flush=True)
         folds = rebuilt
         aux = "th" if a.approach == "B4" else "nb"
-        aux_dims = {aux: int(folds[0][0][0][aux].x.shape[1])}
+        aux_dims = {aux: int(NB_TABLE["x"].shape[1] if a.approach == "B3" else folds[0][0][0][aux].x.shape[1])}
     setup_name = a.setup if a.features == "ours" else a.dataset
     out_dir = (Path(a.out_root) / (f"{tag_data}_{setup_name}" + ("_test" if a.test else "")) /
                f"{a.approach}{a.tag}")
@@ -609,6 +710,9 @@ def main() -> None:
     y_all = df.y
     soft_all = np.array([[json.loads(s).get(c, 0.0) for c in cls] for s in df.soft], dtype=np.float32)
 
+    if a.views:
+        write_views(a, folds, in_dims, len(cls), hp, aux_dims, out_dir, device, mods, w3)
+        return
     summary = {"approach": a.approach, "data": tag_data, "classes": cls, "args": vars(a), "seeds": {}}
     probs = []
     for seed in a.seeds:

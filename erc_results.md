@@ -1304,3 +1304,43 @@ turns link to nothing (a new topic or a backchannel). No sign of a forced or
 positional pattern beyond the plain fact that replies follow what was just said.
 **The prompt is kept (v1); the full run starts.** About 0.5 s per turn in the
 smoke's small batches.
+
+## B3 on the dialogues, and what the graphs look like: plan (written 2026-12-14, before any of their runs)
+
+**B3, learned links to other dialogues** (EXIST's B3 moved to the dialogue, as B1
+was). B1's graph (W2 plus links to labelled training utterances of other
+dialogues, never the turn's own dialogue), but the links are chosen by the model:
+each turn's 50 nearest pool utterances (cosine of the L2-normalised t and a
+vectors, EXIST's pool size) are candidates; a scorer, a weighted cosine with 4
+weight vectors over the same vector (init 1 = the plain cosine), keeps each turn's
+`keep_k` best and its score is a second edge attribute next to 1 − cosine, so the
+task gradient reaches the scorer. Neighbour nodes carry the vector and the one-hot
+label, as B1's. `keep_k` in {5, 10, 20} (EXIST's grid), trial 0 = 10. The same
+16-trial search, test once with seeds 0-4. Read (seeds 0-4 of both sides): B3 − B1
+(does the learned choice beat the kNN), B3 − W2, B3 − C1; floors as for W3 (the
+larger of the other side's and W2's).
+
+**What the graphs look like (descriptive, chooses nothing).** For the test models
+(`_stuned`, seeds 0-4, saved weights) `erc_train.py --views` records the edges
+each model uses, as table rows: W2, W3, W3rnd (the built context edges), W5 (the
+speaker and block hyperedges), B1 (the kNN neighbours), W4 (per layer and
+modality each turn's learned top-k and their softmax weights), B3 (every
+candidate's cosine, learned score and whether it was kept, and the scorer's
+weights). `src/erc_graph_views.py` turns them into aggregates (these leave the
+cluster):
+
+- context edges (W2, W3, W3rnd, W4): distance in turns, same / other speaker,
+  direction, and the share of linked pairs whose gold emotions agree against the
+  same share over all pairs within the window (does the structure connect turns
+  of the same emotion more than chance?); W4 also the weight entropy, its overlap
+  with W2's window and with W3's links;
+- hyperedges (W5): sizes and label purity (share of the hyperedge's majority
+  emotion) against the same hyperedges with shuffled labels;
+- neighbours (B1, B3): share of kept neighbours with the turn's own emotion, B3
+  against B1's plain kNN at the same k; the cosine rank of what B3 keeps; the
+  correlation of the learned score with the cosine; the scorer's weight on the
+  text part against the audio part of the vector.
+
+Per-dialogue drawings (turns on a time axis coloured by gold emotion, arcs for the
+context edges, bands for hyperedges, the kept neighbours' labels under each turn)
+are made too, but they show one dialogue's labels, so they stay on the cluster.

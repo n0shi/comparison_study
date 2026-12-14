@@ -12,7 +12,7 @@ seeds 0-9 (folder <A>_stuned, weights saved).
               weight decay) and the loss (ce, ce_w, focal, ce_swfc); the
               approach's own settings are drawn from its grid with numpy seed 2027
               (W2: window; W4: k and temperature; W5: block; B1 / B1N: k; B4: themes;
-              W3 / W3rnd: the cap on the VLM's links)
+              W3 / W3rnd: the cap on the VLM's links; B3: candidates kept)
 
 Dev: IEMOCAP = leave one session out on sessions 1-4; MELD = the release's dev
 split (the epoch is chosen on 10 % of the training dialogues). Resumable: a
@@ -47,8 +47,9 @@ LOSSES = ["ce", "ce_w", "focal", "ce_swfc"]
 T3 = dict(hidden=512, layers=1, dropout=0.5, feat_dropout=0.2, lr=3e-4, batch=4, weight_decay=0.01, loss="ce")
 SPEC = {"W2": dict(window=[5, 10, 20]), "W4": dict(w4_k=[5, 10, 20], w4_tau=[0.05, 0.1, 0.5]),
         "W5": dict(hyper_block=[3, 5, 10]), "B1": dict(nbr_k=[3, 5, 10, 20]), "B1N": dict(nbr_k=[3, 5, 10, 20]),
-        "B4": dict(n_themes=[8, 16, 32]), "W3": dict(w3_cap=[5, 10]), "W3rnd": dict(w3_cap=[5, 10])}
-SPEC_DEFAULT = dict(window=10, w4_k=10, w4_tau=0.1, hyper_block=5, nbr_k=5, n_themes=16, w3_cap=10)
+        "B4": dict(n_themes=[8, 16, 32]), "W3": dict(w3_cap=[5, 10]), "W3rnd": dict(w3_cap=[5, 10]),
+        "B3": dict(keep_k=[5, 10, 20])}
+SPEC_DEFAULT = dict(window=10, w4_k=10, w4_tau=0.1, hyper_block=5, nbr_k=5, n_themes=16, w3_cap=10, keep_k=10)
 
 
 def trials(approach: str, n: int) -> list[dict]:
@@ -85,6 +86,8 @@ def main() -> None:
     ap.add_argument("--suffix", default="", help="--reuse: appended to the run tags")
     ap.add_argument("--dev", action="store_true", help="--reuse: also 3 seeds on dev")
     ap.add_argument("--n_test_seeds", type=int, default=10, help="seeds 0..n-1 on test (search and --reuse)")
+    ap.add_argument("--views", default=None, help="--reuse: no training; the chosen trial's saved test weights "
+                    "(_stuned, seeds 0-4) write the edges they use to this folder (erc_train.py --views)")
     a = ap.parse_args()
     setup = "seven" if a.dataset == "meld" else "six"
     base = ["--approach", a.approach, "--features", "ours", "--dataset", a.dataset, "--setup", setup, "--text", a.text,
@@ -97,6 +100,10 @@ def main() -> None:
                   if k not in ("trial", "wF1")}
         cmd = [sys.executable, "src/erc_train.py", *base, *args_of(chosen), *shlex.split(a.extra)]
         print(f"reuse {src}: {json.dumps(chosen)} {a.extra}", flush=True)
+        if a.views:
+            subprocess.run([*cmd, "--seeds", "0", "1", "2", "3", "4", "--tag", "_stuned", "--test", "--views", a.views],
+                           check=True)
+            return
         if a.dev:
             subprocess.run([*cmd, "--seeds", "0", "1", "2", "--tag", f"_sdev{a.suffix}"], check=True)
         if not a.no_test:
