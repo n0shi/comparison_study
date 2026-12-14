@@ -164,7 +164,7 @@ def neighbour_stats(views: dict, df: pd.DataFrame, ds: str) -> tuple[list[dict],
                     "kept_cos_rank_mean": float(kept.cos_rank.mean()),
                     "kept_outside_cos_top_k": float(np.mean(kept.cos_rank > k))})
         w = r[r.kind == "b3_weights"]
-        if len(w):
+        if len(w) and "parts" in w and w["parts"].notna().all():
             parts = w.iloc[0]["parts"]
             shares = []
             for wt in w.weight:
