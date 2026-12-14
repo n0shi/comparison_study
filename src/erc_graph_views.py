@@ -196,9 +196,10 @@ def plots(out: Path, ctx: pd.DataFrame, nb: pd.DataFrame, hy: pd.DataFrame, ds: 
     ax[1].set(xlabel="same emotion: linked / chance (1 = chance)", title="do links join turns of one emotion?")
     for i, v in enumerate(vals):
         ax[1].text(v, i, f" {v:.2f}", va="center", fontsize=8)
-    ax[2].bar(range(len(ctx)), ctx.links_per_turn, color="#D9692A")
-    ax[2].set_xticks(range(len(ctx)), ctx.approach)
-    ax[2].set(ylabel="links per turn (past)", title="how many links")
+    cnt = ctx[ctx.approach != "W4"]                 # W4 keeps k per node by design (its weights are not counts)
+    ax[2].bar(range(len(cnt)), cnt.links_per_turn, color="#D9692A")
+    ax[2].set_xticks(range(len(cnt)), cnt.approach)
+    ax[2].set(ylabel="earlier turns linked per turn", title="how many links (W4: k per node, fixed)")
     fig.tight_layout()
     fig.savefig(out / f"views_{ds}.png", dpi=150)
     plt.close(fig)
@@ -215,22 +216,33 @@ def draw_dialogue(out: Path, dialog: str, views: dict, df: pd.DataFrame) -> None
     pos = dict(zip(rows, g.pos))
     spk = {s: i for i, s in enumerate(pd.unique(g.speaker))}
     panels = [n for n in ("W2", "W3", "W3rnd", "W4", "W5", "B1", "B3") if n in views]
-    fig, axes = plt.subplots(len(panels), 1, figsize=(max(10, len(g) * 0.18), 1.9 * len(panels)), squeeze=False)
-    for ax, name in zip(axes[:, 0], panels):
+    marks = ["o", "s", "^", "D", "v", "P", "X", "*", "h"]
+    title = {"W2": "W2: every earlier turn within the window (a rule)",
+             "W3": "W3: the earlier turns the VLM says the turn responds to",
+             "W3rnd": "W3rnd: as many links as W3, drawn at random",
+             "W4": "W4: learned edges, layer 1, text nodes, weight >= 0.2 (thicker = heavier)",
+             "W5": "W5: speaker hyperedges (dots, one row per speaker) and blocks of turns (boxes)",
+             "B1": "B1: gold labels of the turn's nearest training utterances from other dialogues (column)",
+             "B3": "B3: gold labels of the neighbours the learned scorer kept (column, seed 0)"}
+    fig, axes = plt.subplots(len(panels) + 1, 1, figsize=(max(11, len(g) * 0.2), 1.9 * len(panels) + 0.8),
+                             squeeze=False, gridspec_kw={"height_ratios": [1] * len(panels) + [0.35]})
+    for ax, name in zip(axes[:-1, 0], panels):
         r = views[name]
         for _, u in g.iterrows():
             ax.scatter(u.pos, 0, s=30, color=EMO_COL.get(u.lab, "#DDDDDD") if pd.notna(u.lab) else "#FFFFFF",
-                       edgecolors="#333333", marker="o" if spk[u.speaker] == 0 else "s", zorder=3, lw=0.5)
+                       edgecolors="#333333", marker=marks[spk[u.speaker] % len(marks)], zorder=3, lw=0.5)
         if name in ("W2", "W3", "W3rnd", "W4"):
             e = context_rows(name, r, df)
             if name == "W4":
                 e = e[(e.layer == 0) & (e.weight >= 0.2)]
             e = e[e.dst.isin(rows) & e.src.isin(rows)]
+            span = 1
             for _, x in e.iterrows():
                 a, b = pos[x.src], pos[x.dst]
+                span = max(span, abs(b - a))
                 ax.add_patch(Arc(((a + b) / 2, 0), abs(b - a), abs(b - a) * 0.8, theta1=0, theta2=180,
                                  color="#2F5FA0", lw=0.4 + 1.2 * x.weight, alpha=0.7))
-            ax.set_ylim(-1, max(3, g.pos.max() * 0.45))
+            ax.set_ylim(-0.6, span * 0.42 + 0.3)
         elif name == "W5":
             e = r[(r.kind == "hyper") & (r.dialog == dialog)].astype({"src": int, "dst": int})
             for lvl, (kind, grp) in enumerate(e.groupby("rel")):
@@ -253,9 +265,19 @@ def draw_dialogue(out: Path, dialog: str, views: dict, df: pd.DataFrame) -> None
             ax.set_ylim(-0.6 - 0.25 * 20, 1)
         ax.set_xlim(-1, g.pos.max() + 1)
         ax.set_yticks([])
-        ax.set_title(name, loc="left", fontsize=9)
+        ax.set_title(title[name], loc="left", fontsize=9)
         for s_ in ("top", "right", "left"):
             ax.spines[s_].set_visible(False)
+    leg = axes[-1, 0]
+    leg.axis("off")
+    from matplotlib.lines import Line2D
+    labs = [l for l in EMO_COL if l in set(df.lab.dropna())]
+    hs = [Line2D([], [], marker="o", ls="", color=EMO_COL[l], mec="#333333", label=l) for l in labs]
+    hs += [Line2D([], [], marker="o", ls="", color="#FFFFFF", mec="#333333", label="no label")]
+    hs += [Line2D([], [], marker=marks[i % len(marks)], ls="", color="#FFFFFF", mec="#333333",
+                  label=f"speaker {chr(65 + i)}") for i in range(len(spk))]
+    leg.legend(handles=hs, loc="center", ncol=min(len(hs), 12), frameon=False, fontsize=8,
+               title=f"{dialog}: turns in order; colour = gold emotion, shape = speaker", title_fontsize=8)
     fig.tight_layout()
     (out / "dialogues").mkdir(exist_ok=True)
     fig.savefig(out / "dialogues" / f"{dialog}.png", dpi=130)
