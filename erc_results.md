@@ -1283,3 +1283,24 @@ as on EXIST, train and test alike). `src/erc_w3_edges.py`,
   the larger floor of the other side and W2 (IEMOCAP 0.9, MELD 0.6 points).
   Edge density against W2's (links per turn) is reported with the edge statistics
   and the cost (GPU hours of the edge build).
+
+### W3 on the dialogues: smoke (2026-12-14, job 209446, prompt v1)
+
+150 training turns per dataset, aggregates only. Every answer parsed on the first
+try (no retries); evidence ~10 words.
+
+| | IEMOCAP | MELD |
+|---|---|---|
+| share of scores 0 / 1 / 2 | 0.85 / 0.02 / 0.13 | 0.77 / 0.03 / 0.20 |
+| links per target (candidates) | 1.25 (9.4) | 1.15 (5.9) |
+| links within 5 turns | 1.05 | 1.08 |
+| every candidate a 2 / none (targets with 2+ candidates) | 2 % / 20 % | 5 % / 16 % |
+| share of 2 at distance 1, 2, 3, 4, 5 | 0.69, 0.15, 0.09, 0.08, 0.05 | 0.66, 0.21, 0.15, 0.11, 0.07 |
+| share of 2, same / other speaker | 0.09 / 0.17 | 0.16 / 0.22 |
+
+Unlike EXIST (91 % of fields linked to all 4 frames) the links are selective:
+about one earlier turn per target, mostly the turn just before, and a fifth of the
+turns link to nothing (a new topic or a backchannel). No sign of a forced or
+positional pattern beyond the plain fact that replies follow what was just said.
+**The prompt is kept (v1); the full run starts.** About 0.5 s per turn in the
+smoke's small batches.
