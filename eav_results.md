@@ -92,4 +92,28 @@ in the ERC part. A tie goes to the cheaper approach.
 
 ## Results
 
-(none yet)
+### Text control (2026-12-29, `src/eav_asr.py`, `src/eav_text.py`)
+
+Whisper large-v3 on the 4200 speaking wavs: no empty transcript, 53 words per
+recording on average (neutral 45, anger 59), mean log-probability -0.19.
+
+- **The scripts are shared.** 98.7 % of the recordings speak a line that at
+  least one other subject also speaks. Each of the 20 neutral lines is read by
+  (almost) all 42 subjects. The emotional lines are read by a median of 17-23
+  subjects each.
+- **Text alone, TF-IDF + logistic regression, 5 classes:**
+
+  | unit | official | session stretches | new subjects |
+  |---|---|---|---|
+  | recording (20 s) | 0.794 | 0.686 | **1.000** |
+  | segment (5 s) | 0.596 | 0.542 | **0.995** |
+
+  1-NN gives the same picture (0.999 / 0.995 on new subjects). Female and
+  male subjects differ by at most 0.04.
+- **Reading.** On new subjects the words name the class: any model that hears
+  the words (an ASR, a text encoder, or a speech encoder that keeps lexical
+  content, which WavLM partly does) can score near 1.0 for this reason alone.
+  Within a subject the test conversations use lines that subject never read
+  in training, so text drops to 0.54-0.79, still far above chance because the
+  emotional wording carries over. Text stays out of the main comparison, as
+  ruled above.
