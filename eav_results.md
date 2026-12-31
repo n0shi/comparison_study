@@ -137,6 +137,17 @@ one-fold timing check).**
 
 ## Results
 
+### EEG input (2026-12-31, C1, validation cells only, 30 folds, seeds 42-46)
+
+| EEG input | validation weighted F1 | spread over seeds |
+|---|---|---|
+| DE, mastoid reference (as released) | 0.6196 | 0.0024 |
+| DE, average reference | 0.6214 | 0.0015 |
+| CBraMod, frozen | 0.6176 | 0.0018 |
+
+The average reference gains 0.0018, less than DE's seed spread: by the rule
+above **every approach uses DE with the mastoid reference**.
+
 ### Floor (2026-12-31, `src/eav_floor.py`)
 
 Logistic regression on 20-s means, speaking, 5 classes (chance 0.20),
