@@ -13,6 +13,11 @@ Every filter runs on one recording at a time (the release's loader filters the
                    its pretraining: 200 Hz, 0.3-75 Hz band-pass, divided by 100
                    (the release already has the 50 Hz notch)
 
+--reference average re-references every sample to the mean of the 30 channels
+before filtering (the release is referenced to the mastoids, next to the jaw
+and neck muscles); used with --no_cbramod into its own folder, as the variant
+compared on the inner validation.
+
 Order of recordings = the session order (idx 1-200), as in eav_trials.csv.
 CBraMod's code is the authors' repository in ext/CBraMod (not copied here);
 weights from the Hugging Face repo weighting666/CBraMod.
@@ -77,6 +82,7 @@ def main() -> None:
     ap.add_argument("--out", default="outputs/eav/features/eeg")
     ap.add_argument("--subjects", default="1-42")
     ap.add_argument("--no_cbramod", action="store_true")
+    ap.add_argument("--reference", choices=["mastoid", "average"], default="mastoid")
     a = ap.parse_args()
     lo, hi = map(int, a.subjects.split("-"))
     out = Path(a.out)
@@ -94,6 +100,8 @@ def main() -> None:
         model.eval()
     for s in range(lo, hi + 1):
         x = load(Path(a.eav), s)
+        if a.reference == "average":
+            x = x - x.mean(axis=1, keepdims=True)  # (recording, channel, time)
         de = de_features(x)
         require(np.isfinite(de).all(), f"subject {s}: finite DE")
         np.save(out / f"s{s:02d}_de.npy", de)
