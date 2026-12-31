@@ -1,0 +1,126 @@
+"""EAV: the graph of one 5-s segment. Nodes are the same for every approach; only
+the edges change.
+
+Nodes: 30 electrodes ("eeg", features: 5 s x 5 bands), 5 seconds of face
+("face") and 5 seconds of voice ("pro").
+
+  C1   no edges
+  W1   only between modalities: face and voice of the same second, every
+       electrode with every second of face and voice
+  W2   W1 plus, inside EEG, scalp neighbours (4 nearest, symmetric) and
+       left-right homologues; inside face and voice, consecutive seconds typed
+       past / future
+  C3   every pair, typed as W2 (all electrode pairs as neighbours, all second
+       pairs as past / future, all face-voice second pairs)
+  C2   as many edges per relation as W2, between random node pairs of the
+       relation's types, drawn per segment (seeded by subject, recording, seg)
+
+Edge attribute (one value): scalp distance / 2 between electrodes, |t - t'| / 4
+between seconds, 0 between modalities.
+"""
+from __future__ import annotations
+
+import zlib
+
+import numpy as np
+
+CHANNELS = ["Fp1", "Fp2", "F7", "F3", "Fz", "F4", "F8", "FC5", "FC1", "FC2", "FC6", "T7", "C3", "Cz", "C4",
+            "T8", "CP5", "CP1", "CP2", "CP6", "P7", "P3", "Pz", "P4", "P8", "PO9", "O1", "Oz", "O2", "PO10"]
+# 10-20 positions on a unit head seen from above (x right, y front)
+XY = np.array([(-.31, .95), (.31, .95), (-.81, .59), (-.39, .52), (0, .50), (.39, .52), (.81, .59), (-.62, .27),
+               (-.21, .25), (.21, .25), (.62, .27), (-1, 0), (-.50, 0), (0, 0), (.50, 0), (1, 0), (-.62, -.27),
+               (-.21, -.25), (.21, -.25), (.62, -.27), (-.81, -.59), (-.39, -.52), (0, -.50), (.39, -.52),
+               (.81, -.59), (-.70, -.90), (-.31, -.95), (0, -1), (.31, -.95), (.70, -.90)], np.float32)
+HOMOLOGUES = [("Fp1", "Fp2"), ("F7", "F8"), ("F3", "F4"), ("FC5", "FC6"), ("FC1", "FC2"), ("T7", "T8"),
+              ("C3", "C4"), ("CP5", "CP6"), ("CP1", "CP2"), ("P7", "P8"), ("P3", "P4"), ("O1", "O2"), ("PO9", "PO10")]
+N_NODES = {"eeg": 30, "face": 5, "pro": 5}
+K_NEIGHBOURS = 4
+APPROACHES = ["C1", "W1", "W2", "C2", "C3"]
+RELATIONS = [("eeg", "adj", "eeg"), ("eeg", "hom", "eeg"),
+             ("face", "past", "face"), ("face", "fut", "face"), ("pro", "past", "pro"), ("pro", "fut", "pro"),
+             ("face", "same", "pro"), ("pro", "same", "face"),
+             ("eeg", "cross", "face"), ("face", "cross", "eeg"), ("eeg", "cross", "pro"), ("pro", "cross", "eeg")]
+INSIDE = {"adj", "hom", "past", "fut"}
+
+
+def _pairs(mask: np.ndarray) -> np.ndarray:
+    """(2, E) of (src, dst) where mask[src, dst]."""
+    return np.stack(np.nonzero(mask)).astype(np.int64)
+
+
+def _attr(rel: tuple, ei: np.ndarray) -> np.ndarray:
+    src, name, dst = rel
+    if src == "eeg" and dst == "eeg":
+        a = np.linalg.norm(XY[ei[0]] - XY[ei[1]], axis=1) / 2
+    elif src == dst:
+        a = np.abs(ei[0] - ei[1]) / 4
+    else:
+        a = np.zeros(ei.shape[1])
+    return a.astype(np.float32)[:, None]
+
+
+def edges(approach: str) -> dict[tuple, np.ndarray]:
+    """{relation: (2, E)} of one segment; C2 returns W2's (the counts it draws)."""
+    assert approach in APPROACHES, approach
+    if approach == "C1":
+        return {}
+    dist = np.linalg.norm(XY[:, None] - XY[None], axis=2)
+    near = np.zeros((30, 30), bool)
+    for i in range(30):
+        near[i, np.argsort(dist[i])[1:K_NEIGHBOURS + 1]] = True
+    near |= near.T
+    hom = np.zeros((30, 30), bool)
+    for a, b in HOMOLOGUES:
+        hom[CHANNELS.index(a), CHANNELS.index(b)] = hom[CHANNELS.index(b), CHANNELS.index(a)] = True
+    t = np.arange(5)
+    past = t[:, None] < t[None]          # src earlier than dst: a message from the past
+    full = approach == "C3"
+    step = np.abs(t[:, None] - t[None]) == 1
+    out = {}
+    for rel in RELATIONS:
+        src, name, dst = rel
+        if approach == "W1" and name in INSIDE:
+            continue
+        if name == "adj":
+            m = ~np.eye(30, dtype=bool) if full else near
+        elif name == "hom":
+            m = hom
+        elif name in ("past", "fut"):
+            m = (past if name == "past" else past.T) & (True if full else step)
+        elif name == "same":
+            m = np.ones((5, 5), bool) if full else np.eye(5, dtype=bool)
+        else:
+            m = np.ones((N_NODES[src], N_NODES[dst]), bool)
+        out[rel] = _pairs(m)
+    return out
+
+
+def segment_edges(approach: str, keys: list[tuple]) -> dict[tuple, tuple[np.ndarray, np.ndarray]]:
+    """{relation: (edge_index, edge_attr)}; shared by all segments ((2, E), (E, 1)), except C2:
+    one draw per segment key ((n, 2, E), (n, E, 1))."""
+    base = edges("W2" if approach == "C2" else approach)
+    if approach != "C2":
+        return {r: (ei, _attr(r, ei)) for r, ei in base.items()}
+    out = {r: (np.zeros((len(keys), 2, ei.shape[1]), np.int64), np.zeros((len(keys), ei.shape[1], 1), np.float32))
+           for r, ei in base.items()}
+    for g, key in enumerate(keys):
+        rng = np.random.default_rng(zlib.crc32(("c2" + "-".join(map(str, key))).encode()))
+        for r, ei in base.items():
+            src, _, dst = r
+            e = ei.shape[1]
+            s, d = rng.integers(0, N_NODES[src], e), rng.integers(0, N_NODES[dst], e)
+            if src == dst:  # no self-loops, as W2
+                clash = s == d
+                d[clash] = (d[clash] + rng.integers(1, N_NODES[src], clash.sum())) % N_NODES[src]
+            out[r][0][g] = np.stack([s, d])
+            out[r][1][g] = _attr(r, out[r][0][g])
+    return out
+
+
+def main() -> None:
+    for a in APPROACHES:
+        print(a, {f"{r[0]}-{r[1]}-{r[2]}": ei.shape[1] for r, ei in edges(a).items()})
+
+
+if __name__ == "__main__":
+    main()

@@ -4,6 +4,7 @@ One example = one 5-s segment (4 per recording, as in the release), with
   eeg      (5 s, 30 channels, 5 bands)  DE per second ("eeg_car": average reference)
   face     (5 s, 768)                   face ViT per second
   prosody  (5 s, 9)                     wordless audio per second (speaking only)
+  cbramod  (5 s, 30, 200)               CBraMod per channel and second (the EEG variant)
 Segment rows carry subject, idx, seg, emotion, label and the split columns of
 eav_splits.csv, so eav_splits.fold() applies to them directly.
 
@@ -26,7 +27,8 @@ from common import require, setup_stdout
 from eav_splits import fold
 
 EMOS = ["neutral", "anger", "happiness", "sadness", "calmness"]
-FILES = {"eeg": ("eeg", "de"), "eeg_car": ("eeg_car", "de"), "face": ("face", "face"), "prosody": ("prosody", "prosody")}
+FILES = {"eeg": ("eeg", "de"), "eeg_car": ("eeg_car", "de"), "face": ("face", "face"), "prosody": ("prosody", "prosody"),
+         "cbramod": ("eeg", "cbramod")}
 
 
 def load(features: str | Path, splits: str | Path, task: str = "speak",
@@ -42,6 +44,8 @@ def load(features: str | Path, splits: str | Path, task: str = "speak",
         parts = []
         for s in sorted(d.subject.unique()):
             x = np.load(Path(features) / folder / f"s{s:02d}_{stem}.npy").astype(np.float32)
+            if name == "cbramod":  # (recording, channel, second, 200) -> seconds first
+                x = x.transpose(0, 2, 1, 3)
             rows = keep[(d.subject == s).to_numpy()]
             if name == "prosody":  # already speaking recordings only, in session order
                 require(len(x) == rows.sum(), f"subject {s} prosody rows", int(rows.sum()), len(x))
