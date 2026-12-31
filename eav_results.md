@@ -113,6 +113,33 @@ in the ERC part. A tie goes to the cheaper approach.
 
 ## Results
 
+### Floor (2026-12-31, `src/eav_floor.py`)
+
+Logistic regression on 20-s means, speaking, 5 classes (chance 0.20),
+accuracy. Calibration recordings are not scored.
+
+| features | main: new subjects and dialogues, four-recording zero | same, subject z-score | new subjects only, four-recording zero |
+|---|---|---|---|
+| prosody | 0.478 | 0.553 | 0.514 |
+| face | 0.531 | 0.647 | 0.551 |
+| EEG DE | 0.500 | 0.597 | 0.513 |
+| EEG DE, average reference | 0.500 | 0.593 | 0.527 |
+| EEG DE 1-13 Hz | 0.424 | 0.493 | 0.454 |
+| EEG DE 30-45 Hz | 0.475 | 0.570 | 0.493 |
+| prosody + face + EEG | **0.628** | 0.730 | 0.662 |
+| WavLM layer 20 (with the words) | 0.909 | 0.926 | 0.995 |
+| text | 0.779 | | 0.999 |
+
+Listening, main protocol (four-recording zero / subject z-score): EEG 0.393 /
+0.483, average reference 0.409 / 0.485, face 0.463 / 0.517, face + EEG
+0.501 / 0.565.
+
+- The three wordless modalities are each near 0.5 and together 0.63, so they
+  complement each other and a graph has room to help.
+- Prosody loses 0.04 with new dialogues, WavLM 0.09 and text 0.22.
+- The average reference changes nothing here. The EEG input is still chosen
+  on the inner validation with C1 (these are test folds).
+
 ### Text control (2026-12-29, `src/eav_asr.py`, `src/eav_text.py`)
 
 Whisper large-v3 on the 4200 speaking wavs: no empty transcript, 53 words per
