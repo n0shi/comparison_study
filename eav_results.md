@@ -124,6 +124,26 @@ one-fold timing check).**
   CE + SWFC}; the trial with the best validation weighted F1 of that fold
   (seed 42) is run with seeds 42-46. Every approach gets the same trials.
 
+**W4, W5, W6, C5 (written 2026-12-31, before any of their runs; C1, W1, W2,
+C2 and C3 had finished, their validation scores seen, their test
+probabilities not read).** Same folds, trials and seeds.
+- W4: W1's edges; inside each modality, at every layer, each node takes its k
+  nearest other nodes of that modality by a learned cosine (a query map per
+  layer and modality), softmax-weighted (temperature 0.1); the weighted sum of
+  a learned value map is added to the cross-modal message, as in the ERC part.
+  Trial t uses k = [4, 2, 8, 16][t mod 4] (at most 4 among face or voice
+  seconds); its other settings are those of every approach.
+- W5: W1's edges plus 10 hyperedges, computed as in the ERC part (a hyperedge
+  is the mean of its members and sends to them): 7 scalp regions by electrode
+  name (Fp/F, FC, C, T, CP, P, PO/O) and 3 modality hyperedges (all electrodes,
+  all face seconds, all voice seconds).
+- W6: W2 without the edges between EEG and face or voice: an EEG graph and a
+  face-voice graph with their own weights, joined only at the head.
+- C5: no graph. For each second the 150 EEG values, the face vector and the 9
+  voice numbers go through their own input layers and are concatenated; a
+  BiGRU (as many layers as the trial says, residual, LayerNorm) over the 5
+  seconds, attention pooling over seconds, the same head.
+
 **Controls (every protocol).**
 - *Position*: 1-NN on the recording's index.
 - *Text*: Whisper large-v3 transcripts, TF-IDF + logistic regression, and the

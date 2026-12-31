@@ -14,6 +14,11 @@ Nodes: 30 electrodes ("eeg", features: 5 s x 5 bands), 5 seconds of face
        pairs as past / future, all face-voice second pairs)
   C2   as many edges per relation as W2, between random node pairs of the
        relation's types, drawn per segment (seeded by subject, recording, seg)
+  W4   W1; the edges inside each modality are learned in the model
+       (eav_train.py: top-k of a learned cosine, per layer)
+  W5   W1 plus 10 hyperedge nodes ("h"): 7 scalp regions and 3 modalities
+  W6   W2 without the edges between EEG and face / voice (two streams)
+  C5   no graph; eav_train.py runs a BiGRU over the 5 seconds
 
 Edge attribute (one value): scalp distance / 2 between electrodes, |t - t'| / 4
 between seconds, 0 between modalities.
@@ -33,9 +38,10 @@ XY = np.array([(-.31, .95), (.31, .95), (-.81, .59), (-.39, .52), (0, .50), (.39
                (.81, -.59), (-.70, -.90), (-.31, -.95), (0, -1), (.31, -.95), (.70, -.90)], np.float32)
 HOMOLOGUES = [("Fp1", "Fp2"), ("F7", "F8"), ("F3", "F4"), ("FC5", "FC6"), ("FC1", "FC2"), ("T7", "T8"),
               ("C3", "C4"), ("CP5", "CP6"), ("CP1", "CP2"), ("P7", "P8"), ("P3", "P4"), ("O1", "O2"), ("PO9", "PO10")]
-N_NODES = {"eeg": 30, "face": 5, "pro": 5}
+REGIONS = [("Fp", "F"), ("FC",), ("C",), ("T",), ("CP",), ("P",), ("PO", "O")]   # by the letters of the name
+N_NODES = {"eeg": 30, "face": 5, "pro": 5, "h": len(REGIONS) + 3}                 # h: W5's hyperedges
 K_NEIGHBOURS = 4
-APPROACHES = ["C1", "W1", "W2", "C2", "C3"]
+APPROACHES = ["C1", "W1", "W2", "C2", "C3", "W4", "W5", "W6", "C5"]
 RELATIONS = [("eeg", "adj", "eeg"), ("eeg", "hom", "eeg"),
              ("face", "past", "face"), ("face", "fut", "face"), ("pro", "past", "pro"), ("pro", "fut", "pro"),
              ("face", "same", "pro"), ("pro", "same", "face"),
@@ -59,11 +65,30 @@ def _attr(rel: tuple, ei: np.ndarray) -> np.ndarray:
     return a.astype(np.float32)[:, None]
 
 
+def hyperedges() -> dict[tuple, np.ndarray]:
+    """W5: {("h", "hyper", type): (2, E) of (hyperedge, member)}."""
+    letters = [c.rstrip("z0123456789") for c in CHANNELS]
+    region = [next(r for r, names in enumerate(REGIONS) if s in names) for s in letters]
+    out = {}
+    for m, t in enumerate(("eeg", "face", "pro")):
+        mem = [(len(REGIONS) + m, i) for i in range(N_NODES[t])]
+        if t == "eeg":
+            mem += [(r, i) for i, r in enumerate(region)]
+        out[("h", "hyper", t)] = np.array(mem, np.int64).T
+    return out
+
+
 def edges(approach: str) -> dict[tuple, np.ndarray]:
     """{relation: (2, E)} of one segment; C2 returns W2's (the counts it draws)."""
     assert approach in APPROACHES, approach
-    if approach == "C1":
+    if approach in ("C1", "C5"):
         return {}
+    if approach == "W4":
+        return edges("W1")
+    if approach == "W5":
+        return {**edges("W1"), **hyperedges()}
+    if approach == "W6":
+        return {r: e for r, e in edges("W2").items() if r[1] != "cross"}
     dist = np.linalg.norm(XY[:, None] - XY[None], axis=2)
     near = np.zeros((30, 30), bool)
     for i in range(30):

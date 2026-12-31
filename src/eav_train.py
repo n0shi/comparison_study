@@ -7,7 +7,9 @@ The network is the ERC part's (erc_train.py), one graph per 5-s segment
            (electrode or second), LayerNorm
   layers   L x [GATv2 per relation (edge attribute), mean over relations; + each
            node's own Linear, residual, LayerNorm]: C1 is the same network with
-           every message empty
+           every message empty; W4 adds learned top-k messages inside each
+           modality, W5 hyperedge nodes (the mean of their members)
+  C5       instead of the layers: a BiGRU over the 5 seconds of all modalities
   readout  attention pooling per node type, the three vectors concatenated,
            2-layer MLP, 5 classes
 
@@ -39,6 +41,7 @@ from eav_splits import fold
 from erc_train import FOCAL_GAMMA, SWFC_MU, swfc
 
 HEADS = 4
+W4_TAU = 0.1   # W4: softmax temperature of the learned similarity, as in the ERC part
 NAMES = {"eeg": "eeg", "face": "face", "pro": "prosody"}
 
 
@@ -56,6 +59,35 @@ def make_model(dims: dict, hp: dict, relations: list):
 
     d = hp["hidden"]
     types = list(dims)
+    approach = hp["approach"]
+
+    class Sequence(nn.Module):
+        """C5: per second the three modalities side by side, a BiGRU over the seconds."""
+
+        def __init__(self):
+            super().__init__()
+            self.feat_drop = nn.Dropout(hp["feat_dropout"])
+            sizes = {t: n * eg.N_NODES[t] // 5 if t == "eeg" else n for t, n in dims.items()}
+            self.inp = nn.ModuleDict({t: nn.Linear(n, d) for t, n in sizes.items()})
+            self.norm_in = nn.ModuleDict({t: nn.LayerNorm(d) for t in types})
+            w = d * len(types)
+            self.gru = nn.GRU(w, w // 2, num_layers=hp["layers"], batch_first=True, bidirectional=True,
+                              dropout=hp["dropout"] if hp["layers"] > 1 else 0.0)
+            self.norm = nn.LayerNorm(w)
+            self.drop = nn.Dropout(hp["dropout"])
+            self.pool = nn.Sequential(nn.Linear(w, d), nn.Tanh(), nn.Linear(d, 1))
+            self.head = nn.Sequential(nn.Linear(w, d), nn.GELU(), nn.Dropout(hp["dropout"]), nn.Linear(d, 5))
+            self.z = None
+
+        def forward(self, x, ei, ea):
+            B = len(x["eeg"])
+            x = dict(x)
+            # (B, 30 channels, 5 s x bands) -> (B, 5 s, 30 channels x bands)
+            x["eeg"] = x["eeg"].reshape(B, 30, 5, -1).transpose(1, 2).reshape(B, 5, -1)
+            h = torch.cat([self.norm_in[t](self.inp[t](self.feat_drop(x[t]))) for t in types], -1)
+            h = self.norm(h + self.drop(self.gru(h)[0]))
+            self.z = (torch.softmax(self.pool(h), 1) * h).sum(1)
+            return self.head(self.z)
 
     class Net(nn.Module):
         def __init__(self):
@@ -74,15 +106,43 @@ def make_model(dims: dict, hp: dict, relations: list):
             self.pool = nn.ModuleDict({t: nn.Sequential(nn.Linear(d, d), nn.Tanh(), nn.Linear(d, 1)) for t in types})
             self.head = nn.Sequential(nn.Linear(d * len(types), d), nn.GELU(), nn.Dropout(hp["dropout"]),
                                       nn.Linear(d, 5))
+            if approach == "W4":   # learned edges: query and value maps per layer and modality
+                self.w4_q = nn.ModuleList([nn.ModuleDict({t: nn.Linear(d, d) for t in types})
+                                           for _ in range(hp["layers"])])
+                self.w4_v = nn.ModuleList([nn.ModuleDict({t: nn.Linear(d, d) for t in types})
+                                           for _ in range(hp["layers"])])
             self.z = None
+
+        def learned(self, li, t, x, B):
+            """W4: each node's top-k most similar other nodes of its modality (learned cosine), softmax-weighted."""
+            n = eg.N_NODES[t]
+            q = nn.functional.normalize(self.w4_q[li][t](x), dim=-1).view(B, n, -1)
+            v = self.w4_v[li][t](x).view(B, n, -1)
+            s = q @ q.transpose(1, 2) - 1e4 * torch.eye(n, device=x.device)
+            val, idx = s.topk(min(hp["w4_k"], n - 1), -1)
+            w = torch.softmax(val / W4_TAU, -1)
+            near = v[torch.arange(B, device=x.device)[:, None, None], idx]        # (B, n, k, d)
+            return (w[..., None] * near).sum(2).reshape(B * n, -1)
 
         def forward(self, x, ei, ea):
             """x: {type: (B, nodes, F)}; ei / ea: {relation: (2, E) / (E, 1)} of the batched graph."""
             B = len(x[types[0]])
             h = {t: self.norm_in[t](self.inp[t](self.feat_drop(x[t])) + self.pos[t]).reshape(B * eg.N_NODES[t], d)
                  for t in types}
-            for conv, own, norm in zip(self.convs, self.own, self.norms):
-                msg = conv(h, ei, edge_attr_dict=ea) if conv is not None else {}
+            hyper = [r for r in ei if r[0] == "h"]                                # W5
+            for li, (conv, own, norm) in enumerate(zip(self.convs, self.own, self.norms)):
+                nodes = h
+                if hyper:   # a hyperedge = the mean of its members
+                    acc = h[types[0]].new_zeros(B * eg.N_NODES["h"], d)
+                    cnt = acc.new_zeros(len(acc))
+                    for r in hyper:
+                        he, member = ei[r]
+                        acc = acc.index_add(0, he, h[r[2]][member].to(acc.dtype))
+                        cnt = cnt.index_add(0, he, cnt.new_ones(len(he)))
+                    nodes = {**h, "h": acc / cnt.clamp(min=1)[:, None]}
+                msg = conv(nodes, ei, edge_attr_dict=ea) if conv is not None else {}
+                if approach == "W4":
+                    msg = {t: msg.get(t, 0) + self.learned(li, t, h[t], B) for t in types}
                 h = {t: norm[t](h[t] + self.drop(nn.functional.gelu(own[t](h[t]) + msg.get(t, 0)))) for t in types}
             z = []
             for t in types:
@@ -91,7 +151,7 @@ def make_model(dims: dict, hp: dict, relations: list):
             self.z = torch.cat(z, -1)
             return self.head(self.z)
 
-    return Net()
+    return Sequence() if approach == "C5" else Net()
 
 
 class Batcher:
@@ -206,6 +266,7 @@ def main() -> None:
     ap.add_argument("--weight_decay", type=float, default=0.01)
     ap.add_argument("--batch", type=int, default=128, help="segments per batch")
     ap.add_argument("--loss", default="ce", choices=["ce", "focal", "ce_swfc"])
+    ap.add_argument("--w4_k", type=int, default=4, help="W4: neighbours kept per node")
     ap.add_argument("--epochs", type=int, default=60)
     ap.add_argument("--patience", type=int, default=10)
     ap.add_argument("--features", default="outputs/eav/features")
@@ -219,7 +280,7 @@ def main() -> None:
     out = Path(a.out_root) / f"{a.approach}{a.tag}"
     out.mkdir(parents=True, exist_ok=True)
     hp = {k: getattr(a, k) for k in ("hidden", "layers", "dropout", "feat_dropout", "lr", "weight_decay", "batch",
-                                      "loss", "epochs", "patience")}
+                                      "loss", "epochs", "patience", "w4_k", "approach")}
     meta, centred, edges, labels = prepare(a.approach, a.eeg, a.zero, a.features, a.splits)
     dims = {t: v.shape[-1] for t, v in centred.items()}
     print(f"{a.approach}{a.tag}: {len(meta)} segments, node features {dims}, device {device}")

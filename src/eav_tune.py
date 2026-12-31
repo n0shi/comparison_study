@@ -1,7 +1,8 @@
 """EAV: per-fold tuning, then the chosen trial with 5 seeds (eav_results.md).
 
 For each fold: trials 0-15 with seed 42 (trial 0 = the default settings, 1-15
-drawn once, the same for every approach), the best by validation weighted F1
+drawn once, the same for every approach; W4 also gets k = [4, 2, 8, 16][t mod 4]),
+the best by validation weighted F1
 (ties: the lower number), then that trial with seeds 42-46. Resumable: a run
 whose file exists is not repeated. Only validation scores are read or printed.
 
@@ -30,11 +31,16 @@ GRID = dict(hidden=[128, 256, 512], layers=[1, 2, 3], dropout=[0.1, 0.3, 0.5], f
 SEEDS = [42, 43, 44, 45, 46]
 
 
-def trials(n: int = 16) -> list[dict]:
+W4_KS = [4, 2, 8, 16]
+
+
+def trials(n: int = 16, approach: str = "") -> list[dict]:
     rng = np.random.default_rng(2026)
     out = [dict(DEFAULT)]
     for _ in range(n - 1):
         out.append({k: v[rng.integers(len(v))] for k, v in GRID.items()})
+    if approach == "W4":
+        out = [{**t, "w4_k": W4_KS[j % len(W4_KS)]} for j, t in enumerate(out)]
     return out
 
 
@@ -62,13 +68,13 @@ def main() -> None:
     root = Path(a.out_root)
     tuned = root / f"{name}_tuned"
     tuned.mkdir(parents=True, exist_ok=True)
-    extra = dict(epochs=a.epochs, patience=a.patience)
+    extra = dict(epochs=a.epochs, patience=a.patience, approach=a.approach)
     for f in a.folds:
         cell = f"f{f // 5}{f % 5}"
         parts = fold(meta, f // 5, f % 5)
         batcher = fold_batcher(centred, parts, edges, device)
         scores = []
-        for k, t in enumerate(trials(a.n_trials)):
+        for k, t in enumerate(trials(a.n_trials, a.approach)):
             path = root / f"{name}_s{k}" / f"{cell}_s42.npz"
             if not path.is_file():
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -78,7 +84,7 @@ def main() -> None:
             print(f"{name} {cell} trial {k}: val wF1 {scores[-1]:.4f}", flush=True)
         require(len(scores) == a.n_trials, "a score per trial", a.n_trials, len(scores))
         best = int(np.argmax(scores))
-        chosen = trials(a.n_trials)[best]
+        chosen = trials(a.n_trials, a.approach)[best]
         (tuned / f"{cell}_trial.json").write_text(json.dumps({"trial": best, "val_wF1": scores[best],
                                                               "scores": scores, **chosen}) + "\n", encoding="utf-8")
         for s in SEEDS:
