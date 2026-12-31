@@ -85,7 +85,11 @@ def make_model(dims: dict, hp: dict, relations: list):
             # (B, 30 channels, 5 s x bands) -> (B, 5 s, 30 channels x bands)
             x["eeg"] = x["eeg"].reshape(B, 30, 5, -1).transpose(1, 2).reshape(B, 5, -1)
             h = torch.cat([self.norm_in[t](self.inp[t](self.feat_drop(x[t]))) for t in types], -1)
-            h = self.norm(h + self.drop(self.gru(h)[0]))
+            if approach == "C5alone":    # the same BiGRU, one second at a time
+                o = self.gru(h.reshape(B * 5, 1, -1))[0].reshape(B, 5, -1)
+            else:
+                o = self.gru(h)[0]
+            h = self.norm(h + self.drop(o))
             self.z = (torch.softmax(self.pool(h), 1) * h).sum(1)
             return self.head(self.z)
 
@@ -151,7 +155,7 @@ def make_model(dims: dict, hp: dict, relations: list):
             self.z = torch.cat(z, -1)
             return self.head(self.z)
 
-    return Sequence() if approach == "C5" else Net()
+    return Sequence() if approach.startswith("C5") else Net()
 
 
 class Batcher:

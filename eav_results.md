@@ -182,6 +182,61 @@ approaches had finished, before any test probability was read).**
 The average reference gains 0.0018, less than DE's seed spread: by the rule
 above **every approach uses DE with the mastoid reference**.
 
+### Test, inside a segment (2026-12-31, `src/eav_report.py`)
+
+Main protocol (new subjects and new dialogues), four-recording zero point,
+16 128 segments, 5 chance classes. "Ensemble" = mean probability of seeds 42-46.
+
+| approach | accuracy, ensemble | macro-F1, ensemble | accuracy, one seed (spread) | accuracy per recording |
+|---|---|---|---|---|
+| C1 no edges | 0.604 | 0.600 | 0.584 (0.004) | 0.649 |
+| W1 cross-modal edges | 0.603 | 0.600 | 0.590 (0.004) | 0.645 |
+| W2 electrode graph | 0.607 | 0.603 | 0.591 (0.006) | 0.650 |
+| C2 random edges | 0.605 | 0.601 | 0.588 (0.003) | 0.642 |
+| C3 all pairs | 0.610 | 0.607 | 0.593 (0.003) | 0.652 |
+| W4 learned edges | 0.607 | 0.603 | 0.589 (0.004) | 0.647 |
+| W5 hyperedges | 0.607 | 0.603 | 0.592 (0.006) | 0.648 |
+| W6 two streams | 0.605 | 0.601 | 0.589 (0.004) | 0.645 |
+| C5 BiGRU | **0.619** | **0.617** | 0.602 (0.003) | 0.662 |
+| C1_rep (seeds 47-51) | 0.602 | 0.599 | 0.582 (0.003) | 0.644 |
+
+Differences of the ensembles, 95 % interval over subjects (`*` excludes 0):
+
+| pair | accuracy | macro-F1 |
+|---|---|---|
+| W1 − C1 | −0.001 [−0.010, +0.008] | −0.001 [−0.009, +0.008] |
+| W2 − C1 | +0.003 [−0.005, +0.011] | +0.003 [−0.005, +0.011] |
+| C2 − C1 | +0.001 [−0.007, +0.009] | +0.000 [−0.008, +0.008] |
+| C3 − C1 | +0.006 [−0.001, +0.014] | +0.007 [−0.001, +0.014] |
+| W4 − C1 | +0.003 [−0.005, +0.011] | +0.002 [−0.006, +0.010] |
+| W5 − C1 | +0.003 [−0.006, +0.013] | +0.003 [−0.006, +0.012] |
+| W6 − C1 | +0.001 [−0.007, +0.009] | +0.001 [−0.007, +0.008] |
+| C5 − C1 | **+0.015 [+0.004, +0.028] \*** | **+0.016 [+0.005, +0.028] \*** |
+| W2 − C2 | +0.002 [−0.004, +0.008] | +0.003 [−0.003, +0.009] |
+| W2 − C3 | −0.004 [−0.010, +0.003] | −0.004 [−0.011, +0.003] |
+| W2 − C5 | **−0.013 [−0.022, −0.003] \*** | **−0.013 [−0.023, −0.004] \*** |
+| W4 − W2 | −0.000 [−0.008, +0.007] | −0.001 [−0.008, +0.006] |
+| W5 − W1 | +0.004 [−0.004, +0.012] | +0.003 [−0.004, +0.011] |
+| W6 − W2 | −0.002 [−0.008, +0.003] | −0.002 [−0.008, +0.003] |
+| floor C1 − C1_rep | +0.002 [−0.004, +0.008] | +0.002 [−0.005, +0.007] |
+
+- No graph differs from the network without edges, and W2's edges are as good
+  as random ones. Neither anatomy, learned edges, hyperedges nor separate
+  streams change that.
+- Only the BiGRU over seconds beats C1, by 1.5 points, above the floor.
+- C5 differs from the graph networks in more than the BiGRU (all electrodes of
+  a second form one vector), so the gain is not yet credited to the order of
+  the seconds: see C5alone below.
+- Per recording the networks reach 0.64-0.66; logistic regression on the same
+  three features reaches 0.628 (the floor below). Women score 1-3 points higher
+  than men with every approach (not tested).
+
+**C5alone (exploratory, written 2026-12-31 after the table above was read,
+before its run).** C5 with the same BiGRU reading every second on its own, as
+`M3Net_nogru` in the ERC part: the same weights and size, no information
+between seconds. Same folds, trials and seeds. C5 − C5alone is what the order
+of the seconds adds; C5alone − C1 is what the arrangement of the input adds.
+
 ### Floor (2026-12-31, `src/eav_floor.py`)
 
 Logistic regression on 20-s means, speaking, 5 classes (chance 0.20),

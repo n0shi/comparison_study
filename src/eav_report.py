@@ -21,9 +21,10 @@ import pandas as pd
 from common import require, setup_stdout
 from eav_data import EMOS, segments
 
-APPROACHES = ["C1", "W1", "W2", "C2", "C3", "W4", "W5", "W6", "C5"]
+APPROACHES = ["C1", "W1", "W2", "C2", "C3", "W4", "W5", "W6", "C5", "C5alone"]
 PAIRS = [(a, "C1") for a in APPROACHES[1:]] + [("W2", "C2"), ("W2", "C3"), ("W2", "C5"), ("W4", "W2"),
-                                               ("W5", "W1"), ("W6", "W2"), ("C1", "C1_rep")]
+                                               ("W5", "W1"), ("W6", "W2"), ("C1", "C1_rep"),
+                                               ("C5", "C5alone")]                                    # exploratory
 
 
 def pooled(run: Path, n_rows: int, scored: np.ndarray) -> np.ndarray:

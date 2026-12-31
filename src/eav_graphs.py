@@ -19,6 +19,7 @@ Nodes: 30 electrodes ("eeg", features: 5 s x 5 bands), 5 seconds of face
   W5   W1 plus 10 hyperedge nodes ("h"): 7 scalp regions and 3 modalities
   W6   W2 without the edges between EEG and face / voice (two streams)
   C5   no graph; eav_train.py runs a BiGRU over the 5 seconds
+  C5alone  C5 with the BiGRU reading every second on its own (control)
 
 Edge attribute (one value): scalp distance / 2 between electrodes, |t - t'| / 4
 between seconds, 0 between modalities.
@@ -41,7 +42,7 @@ HOMOLOGUES = [("Fp1", "Fp2"), ("F7", "F8"), ("F3", "F4"), ("FC5", "FC6"), ("FC1"
 REGIONS = [("Fp", "F"), ("FC",), ("C",), ("T",), ("CP",), ("P",), ("PO", "O")]   # by the letters of the name
 N_NODES = {"eeg": 30, "face": 5, "pro": 5, "h": len(REGIONS) + 3}                 # h: W5's hyperedges
 K_NEIGHBOURS = 4
-APPROACHES = ["C1", "W1", "W2", "C2", "C3", "W4", "W5", "W6", "C5"]
+APPROACHES = ["C1", "W1", "W2", "C2", "C3", "W4", "W5", "W6", "C5", "C5alone"]
 RELATIONS = [("eeg", "adj", "eeg"), ("eeg", "hom", "eeg"),
              ("face", "past", "face"), ("face", "fut", "face"), ("pro", "past", "pro"), ("pro", "fut", "pro"),
              ("face", "same", "pro"), ("pro", "same", "face"),
@@ -81,7 +82,7 @@ def hyperedges() -> dict[tuple, np.ndarray]:
 def edges(approach: str) -> dict[tuple, np.ndarray]:
     """{relation: (2, E)} of one segment; C2 returns W2's (the counts it draws)."""
     assert approach in APPROACHES, approach
-    if approach in ("C1", "C5"):
+    if approach in ("C1", "C5", "C5alone"):
         return {}
     if approach == "W4":
         return edges("W1")
