@@ -55,14 +55,21 @@ def load(features: str | Path, splits: str | Path, task: str = "speak",
                 x = x[..., :5]  # delta..gamma; the sixth band is the 30-40 Hz control
             parts.append(x.reshape(len(x), 4, 5, *x.shape[2:]).reshape(len(x) * 4, 5, *x.shape[2:]))
         out[name] = np.concatenate(parts)
-    rec = d[keep].reset_index(drop=True)
-    meta = rec.loc[rec.index.repeat(4)].reset_index(drop=True)
-    meta["seg"] = np.tile(np.arange(4), len(rec))
-    meta["label"] = meta.emotion.map({e: i for i, e in enumerate(EMOS)})
+    meta = segments(d, task)
     for name, x in out.items():
         require(len(x) == len(meta) and np.isfinite(x).all(), f"{name}: one finite row per segment", len(meta), len(x))
     require(speak.sum() == 4200, "4200 speaking recordings", 4200, int(speak.sum()))
     return meta, out
+
+
+def segments(splits: pd.DataFrame, task: str = "speak") -> pd.DataFrame:
+    """The segment rows of one task in (subject, idx, seg) order: what the runs' row numbers point to."""
+    rec = splits.sort_values(["subject", "idx"])
+    rec = rec[rec.task == task].reset_index(drop=True)
+    meta = rec.loc[rec.index.repeat(4)].reset_index(drop=True)
+    meta["seg"] = np.tile(np.arange(4), len(rec))
+    meta["label"] = meta.emotion.map({e: i for i, e in enumerate(EMOS)})
+    return meta
 
 
 def zero_point(meta: pd.DataFrame, x: np.ndarray, mode: str = "calib") -> np.ndarray:

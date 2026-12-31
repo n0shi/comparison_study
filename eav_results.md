@@ -144,6 +144,20 @@ probabilities not read).** Same folds, trials and seeds.
   BiGRU (as many layers as the trial says, residual, LayerNorm) over the 5
   seconds, attention pooling over seconds, the same head.
 
+**Reading the test (written 2026-12-31, after all nine inside-segment
+approaches had finished, before any test probability was read).**
+- Each scored segment is tested once per seed (30 folds pooled). Accuracy and
+  macro-F1 per seed and of the 5-seed ensemble (mean probability), per segment
+  and per recording (mean of its 4 segments), and per gender.
+- Differences of the ensembles, paired bootstrap over the 42 subjects (1000
+  draws, 95 %): every approach − C1, and W2 − C2, W2 − C3, W2 − C5, W4 − W2,
+  W5 − W1, W6 − W2. Noise floor: C1 − C1_rep (each fold's chosen C1 settings
+  again with seeds 47-51). A difference counts if its interval excludes 0 and
+  it is larger than the floor; about fourteen comparisons are read without a
+  correction, so one of them can pass by chance.
+- What comes next does not depend on these numbers: the within-recording and
+  between-example approaches are built on W2, as in the ERC part.
+
 **Controls (every protocol).**
 - *Position*: 1-NN on the recording's index.
 - *Text*: Whisper large-v3 transcripts, TF-IDF + logistic regression, and the

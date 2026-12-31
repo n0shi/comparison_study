@@ -8,6 +8,8 @@ whose file exists is not repeated. Only validation scores are read or printed.
 
 Output: runs/eav/<A>_s<k>/f<ij>_s42.npz (trials) and
 runs/eav/<A>_tuned/f<ij>_trial.json, f<ij>_s<seed>.npz (the chosen one).
+--replica: no trials; each fold's chosen settings again with seeds 47-51 into
+runs/eav/<A>_rep (the noise floor of eav_report.py).
 
 Usage:
     python src/eav_tune.py --approach W2 --folds 0 1 2 3 4
@@ -29,6 +31,7 @@ DEFAULT = dict(hidden=256, layers=2, dropout=0.3, feat_dropout=0.2, lr=1e-3, bat
 GRID = dict(hidden=[128, 256, 512], layers=[1, 2, 3], dropout=[0.1, 0.3, 0.5], feat_dropout=[0.0, 0.2, 0.4],
             lr=[3e-4, 1e-3, 3e-3], batch=[64, 128, 256], weight_decay=[0.01, 0.1], loss=["ce", "focal", "ce_swfc"])
 SEEDS = [42, 43, 44, 45, 46]
+REP_SEEDS = [47, 48, 49, 50, 51]
 
 
 W4_KS = [4, 2, 8, 16]
@@ -58,6 +61,7 @@ def main() -> None:
     ap.add_argument("--splits", default="outputs/eav/eav_splits.csv")
     ap.add_argument("--tag", default="")
     ap.add_argument("--out_root", default="runs/eav")
+    ap.add_argument("--replica", action="store_true")
     a = ap.parse_args()
 
     import torch
@@ -73,6 +77,18 @@ def main() -> None:
         cell = f"f{f // 5}{f % 5}"
         parts = fold(meta, f // 5, f % 5)
         batcher = fold_batcher(centred, parts, edges, device)
+        if a.replica:
+            rep = root / f"{name}_rep"
+            rep.mkdir(parents=True, exist_ok=True)
+            chosen = json.loads((tuned / f"{cell}_trial.json").read_text(encoding="utf-8"))
+            hp = {k: v for k, v in chosen.items() if k not in ("trial", "val_wF1", "scores")}
+            for s in REP_SEEDS:
+                path = rep / f"{cell}_s{s}.npz"
+                if not path.is_file():
+                    save_run(path, run_fold(batcher, labels, parts, dims, {**hp, **extra}, s, device))
+                with np.load(path) as z:
+                    print(f"{name}_rep {cell} trial {chosen['trial']} seed {s}: val wF1 {float(z['val_wF1']):.4f}", flush=True)
+            continue
         scores = []
         for k, t in enumerate(trials(a.n_trials, a.approach)):
             path = root / f"{name}_s{k}" / f"{cell}_s42.npz"
