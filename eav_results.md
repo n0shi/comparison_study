@@ -100,6 +100,30 @@ in the ERC part. A tie goes to the cheaper approach.
 - Between examples: B1, B1N, B3, B4, C4 only between different subjects and
   different dialogues.
 
+**Network and runs (written 2026-12-31, before the first model run beyond a
+one-fold timing check).**
+- One graph per segment (`src/eav_graphs.py`): 30 electrode nodes (5 s x 5
+  bands each), 5 face seconds, 5 voice seconds. W2: scalp neighbours (4
+  nearest) and left-right homologues, consecutive seconds typed past/future,
+  face and voice of the same second, every electrode with every face and voice
+  second. W1: only the edges between modalities. C3: every pair. C2: W2's
+  counts at random per segment. C1: none.
+- Network (`src/eav_train.py`): the ERC part's layers (GATv2 per relation, own
+  path, residual, LayerNorm) with a position embedding per electrode and
+  second, attention pooling per node type and an MLP head. Weighted F1 on the
+  validation cell picks the epoch (patience 10, at most 60).
+- EEG input: C1 with the default settings (hidden 256, 2 layers, dropout 0.3,
+  feature dropout 0.2, lr 1e-3, weight decay 0.01, batch 128, CE) on all 30
+  folds, seeds 42-44, for DE, DE with the average reference and CBraMod. The
+  highest mean validation weighted F1 wins; a gain over DE smaller than DE's
+  seed spread keeps DE. Test probabilities are saved and not read.
+- Tuning, per fold (nested): trial 0 = the default settings, trials 1-15 drawn
+  once (numpy seed 2026) from hidden {128, 256, 512}, layers {1, 2, 3},
+  dropout {0.1, 0.3, 0.5}, feature dropout {0, 0.2, 0.4}, lr {3e-4, 1e-3,
+  3e-3}, batch {64, 128, 256}, weight decay {0.01, 0.1}, loss {CE, focal,
+  CE + SWFC}; the trial with the best validation weighted F1 of that fold
+  (seed 42) is run with seeds 42-46. Every approach gets the same trials.
+
 **Controls (every protocol).**
 - *Position*: 1-NN on the recording's index.
 - *Text*: Whisper large-v3 transcripts, TF-IDF + logistic regression, and the
