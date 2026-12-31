@@ -121,6 +121,28 @@ class Batcher:
         return x, ei, ea
 
 
+def prepare(approach: str, eeg: str, zero: str, features: str, splits: str):
+    """Segments, centred node features {type: (n, nodes, F)}, edges and labels of one approach."""
+    meta, raw = eav_data.load(features, splits, "speak", (eeg, "face", "prosody"))
+    raw = {"eeg": raw[eeg], "face": raw["face"], "pro": raw["prosody"]}
+    centred = {t: node_features(eav_data.zero_point(meta, v, zero), t) for t, v in raw.items()}
+    del raw
+    edges = eg.segment_edges(approach, list(zip(meta.subject, meta.idx, meta.seg)))
+    return meta, centred, edges, meta.label.to_numpy().astype(np.int64)
+
+
+def fold_batcher(centred: dict, parts: dict, edges: dict, device: str) -> Batcher:
+    """Features scaled per feature (and node) by this fold's training rows."""
+    x = {t: (v / (v[parts["train"]].std(0) + 1e-6)).astype(np.float32) for t, v in centred.items()}
+    require(all(np.isfinite(v).all() for v in x.values()), "finite features")
+    return Batcher(x, edges, device)
+
+
+def save_run(path: Path, r: dict) -> None:
+    np.savez(path.with_suffix(".tmp.npz"), **r)      # a killed job leaves no half file behind
+    path.with_suffix(".tmp.npz").replace(path)
+
+
 def run_fold(batcher: Batcher, labels, parts: dict, dims: dict, hp: dict, seed: int, device: str) -> dict:
     import torch
     torch.manual_seed(seed)
@@ -198,13 +220,7 @@ def main() -> None:
     out.mkdir(parents=True, exist_ok=True)
     hp = {k: getattr(a, k) for k in ("hidden", "layers", "dropout", "feat_dropout", "lr", "weight_decay", "batch",
                                       "loss", "epochs", "patience")}
-    meta, raw = eav_data.load(a.features, a.splits, "speak", (a.eeg, "face", "prosody"))
-    raw = {"eeg": raw[a.eeg], "face": raw["face"], "pro": raw["prosody"]}
-    centred = {t: node_features(eav_data.zero_point(meta, v, a.zero), t) for t, v in raw.items()}
-    del raw
-    keys = list(zip(meta.subject, meta.idx, meta.seg))
-    edges = eg.segment_edges(a.approach, keys)
-    labels = meta.label.to_numpy().astype(np.int64)
+    meta, centred, edges, labels = prepare(a.approach, a.eeg, a.zero, a.features, a.splits)
     dims = {t: v.shape[-1] for t, v in centred.items()}
     print(f"{a.approach}{a.tag}: {len(meta)} segments, node features {dims}, device {device}")
     print("hp", json.dumps(hp), "eeg", a.eeg, "zero", a.zero)
@@ -213,13 +229,10 @@ def main() -> None:
         todo = [s for s in a.seeds if not (out / f"f{f // 5}{f % 5}_s{s}.npz").is_file()]
         if not todo:
             continue
-        # scale per feature from this fold's training rows (all nodes keep their own scale)
-        x = {t: (v / (v[parts["train"]].std(0) + 1e-6)).astype(np.float32) for t, v in centred.items()}
-        require(all(np.isfinite(v).all() for v in x.values()), "finite features")
-        batcher = Batcher(x, edges, device)
+        batcher = fold_batcher(centred, parts, edges, device)
         for s in todo:
             r = run_fold(batcher, labels, parts, dims, hp, s, device)
-            np.savez(out / f"f{f // 5}{f % 5}_s{s}.npz", **r)
+            save_run(out / f"f{f // 5}{f % 5}_s{s}.npz", r)
             print(f"fold ({f // 5},{f % 5}) seed {s}: val wF1 {r['val_wF1']:.4f} epoch {r['epoch']}/{r['epochs_run']} "
                   f"{r['seconds']:.0f} s, {r['params'] / 1e6:.2f} M params", flush=True)
 
