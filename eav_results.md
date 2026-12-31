@@ -237,6 +237,19 @@ before its run).** C5 with the same BiGRU reading every second on its own, as
 between seconds. Same folds, trials and seeds. C5 − C5alone is what the order
 of the seconds adds; C5alone − C1 is what the arrangement of the input adds.
 
+Result: C5alone reaches accuracy 0.609 and macro-F1 0.604 (one seed 0.592,
+spread 0.003; per recording 0.653).
+
+| pair | accuracy | macro-F1 |
+|---|---|---|
+| C5 − C5alone | **+0.011 [+0.003, +0.018] \*** | **+0.013 [+0.005, +0.020] \*** |
+| C5alone − C1 | +0.005 [−0.007, +0.018] | +0.004 [−0.008, +0.016] |
+
+Most of C5's gain (1.1 of 1.5 points) comes from the BiGRU linking the seconds;
+the arrangement of the input alone does not differ from C1. The graph networks
+keep each electrode's five seconds in one node, so EEG, face and voice of the
+same moment never meet as such in them.
+
 ### Floor (2026-12-31, `src/eav_floor.py`)
 
 Logistic regression on 20-s means, speaking, 5 classes (chance 0.20),
