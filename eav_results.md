@@ -27,24 +27,43 @@ the repository or into published pages.
 - Simple numbers from the audit (logistic regression, speaking, 5 classes):
   official 0.74, three session stretches 0.66, new subjects 0.71.
 
-## Rules (written 2026-12-29, before any model run)
+## Rules (written 2026-12-29, changed 2026-12-31, both before any model run)
+
+Why they changed (logistic-regression probes on the frozen features,
+2026-12-31, recording level, new subjects -> new subjects and new dialogues):
+text 1.00 -> 0.86, WavLM layer 20 1.00 -> 0.96, face 0.67 -> 0.67, EEG DE
+0.63 -> 0.62, eight wordless audio numbers 0.59 -> 0.56. WavLM reads the words
+and the words name the emotion, so under the first rules every approach would
+have sat near 0.99. The zero point of a subject's features matters as much:
+new subjects and new dialogues, face 0.67 with the subject's own statistics,
+0.55 with a zero point from four neutral recordings, 0.42 with training
+statistics only (EEG 0.62 / 0.51 / 0.40).
 
 **Unit and population.** One example = one 5-s segment of a speaking
-recording (4 per recording, as in the release); 400 per subject, 16 800 in all.
+recording (4 per recording, as in the release). The neutral speaking
+recordings of iterations 1-4 of every subject are calibration only (never
+trained on or scored): 96 recordings, 384 segments per subject, 16 128 in all.
+Segment results are also reported per recording (mean of the 4 probabilities).
 Listening recordings are used only in the EMG control below. The questionnaire
 is not used as a label.
 
 **Protocols.**
-1. *New subjects* (main): 6 outer folds of 7 subjects, gender-stratified
-   (same assignment as `eav_probes.py`); inside each, the training subjects
-   are split again, 6 of them held out for epoch selection and tuning. All
-   segments of a subject stay on one side.
-2. *Session stretches* (within subject): one model over all subjects, test =
-   one of three stretches of the session (iterations 1-7, 8-13, 14-20, which
-   hold one same-emotion block of every emotion each), the other two train;
-   the last block of the training part is held out for epoch selection.
+1. *New subjects and new dialogues* (main): 6 subject groups x 5 groups of
+   scripted dialogues = 30 folds (`src/eav_splits.py`). Fold (i, j) tests
+   subject group i on dialogue group j, selects epochs and tunes on the next
+   subject group and dialogue group, and trains on the other subjects and the
+   other dialogues. No subject and no line is in two parts.
+2. *New subjects* (dialogues shared): for comparison with the literature,
+   marked as reading the words.
 3. *Official split*: reported only to compare with the literature, with its
    caveat; epochs chosen on the last training conversation, never on test.
+(The "session stretches" protocol is dropped: a model trained over all
+subjects would read the test subject's lines from the others.)
+
+**Zero point.** Main: per subject, the mean of the four calibration
+recordings is subtracted from every feature and the result divided by the
+training rows' standard deviation. Second row: z-score over all the subject's
+recordings, which uses the test subject's data and the balanced classes.
 
 **Metrics.** Accuracy and macro-F1 on segments, mean over the 5 seeds (42-46)
 and the seed ensemble; also per gender. Differences are read with a paired
@@ -59,11 +78,11 @@ in the ERC part. A tie goes to the cheaper approach.
   repository), frozen, 200 Hz, 1-s patches, one 200-d vector per channel and
   second. Which one feeds the graph approaches is decided on the inner
   validation of protocol 1 with C1, before any graph approach is run.
-- Audio: WavLM-large, frozen; the layer is chosen by a linear probe on the
-  inner validation (as for IEMOCAP and MELD).
+- Audio: nine wordless numbers per second (level, pauses, pitch, spectral
+  centroid and tilt; `src/eav_prosody.py`). WavLM-large (layer chosen on the
+  inner validation) only as a separate "with the words" row of C1.
 - Face: `trpakov/vit-face-expression`, frozen, on face crops at 5 fps.
 - Text: none in the main comparison (see the controls).
-- Features are z-scored per subject over that subject's own segments.
 
 **Approaches.** The network, losses and tuning budget of the ERC part.
 - Inside a segment: C1 (no messages), W1 (modality nodes), W2 (30 electrode
@@ -78,7 +97,8 @@ in the ERC part. A tie goes to the cheaper approach.
 - Across recordings of one conversation: reported apart, next to C4 (a vote of
   the neighbouring turns' predictions), because the design gives all 4 turns
   of a conversation the same label.
-- Between examples: B1, B1N, B3, B4, C4 only between different subjects.
+- Between examples: B1, B1N, B3, B4, C4 only between different subjects and
+  different dialogues.
 
 **Controls (every protocol).**
 - *Position*: 1-NN on the recording's index.
@@ -87,7 +107,8 @@ in the ERC part. A tie goes to the cheaper approach.
   model with speech could read from the words.
 - *EMG*: EEG 1-40 Hz against 0.5-45 Hz; each EEG band removed at test time
   without retraining (as in EmoSpeechBrain); EEG of the listening recordings.
-- *Audit floor*: the logistic regression on the audit's numbers.
+- *Floor*: logistic regression on each feature set, recording level
+  (`src/eav_floor.py`).
 - Literature anchors under protocol 1: DGCNN and RGNN on the same DE input.
 
 ## Results
