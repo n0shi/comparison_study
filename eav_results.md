@@ -114,7 +114,7 @@ one-fold timing check).**
   validation cell picks the epoch (patience 10, at most 60).
 - EEG input: C1 with the default settings (hidden 256, 2 layers, dropout 0.3,
   feature dropout 0.2, lr 1e-3, weight decay 0.01, batch 128, CE) on all 30
-  folds, seeds 42-44, for DE, DE with the average reference and CBraMod. The
+  folds, seeds 42-46, for DE, DE with the average reference and CBraMod. The
   highest mean validation weighted F1 wins; a gain over DE smaller than DE's
   seed spread keeps DE. Test probabilities are saved and not read.
 - Tuning, per fold (nested): trial 0 = the default settings, trials 1-15 drawn
