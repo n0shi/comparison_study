@@ -178,10 +178,16 @@ def main() -> None:
         confusion.extend(dict(run=name, true=EMOS[i], predicted=EMOS[j], n=int(s[i, j]))
                          for i in range(5) for j in range(5))
 
+    def complete(name: str, run: Path) -> bool:
+        have = len(list(run.glob("f??_s*.npz")))
+        want = (1 if name == "C4" else 5) * (6 if name.endswith("_p2") else 30)
+        if have != want:
+            missing.append(f"{name} ({have}/{want})")
+        return have == want
+
     for name, run in folders.items():
         t = info["listen" if name.endswith("_listen") else "speak"]
-        if not any(run.glob("f??_s*.npz")):
-            missing.append(name)
+        if not complete(name, run):
             continue
         add(name, pooled(run, len(t["meta"]), t["scored"])[:, t["scored"]], t)
         if name in ("C1_eeg", "W2_eeg", "C5_eeg"):
@@ -218,10 +224,8 @@ def main() -> None:
                 conv["W2 conversation mean"] = restricted(full)
     for name in ("VG", "VS"):
         run = root / f"{name}_tuned"
-        if any(run.glob("f??_s*.npz")):
+        if complete(name, run):
             conv[name] = restricted(pooled(run, len(t["meta"]), emo).mean(0))
-        else:
-            missing.append(name)
     conv_rows = [dict(run=k, acc=scores(c.sum(0), 1)[0], macro_f1=scores(c.sum(0), 1)[1]) for k, c in conv.items()]
     diffs += differences(conv, [("W2 conversation mean", "W2"), ("VG", "W2 conversation mean"),
                                 ("VS", "W2 conversation mean"), ("VG", "VS")], draws, first=1, unit="4 emotions")

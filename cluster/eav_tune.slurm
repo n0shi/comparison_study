@@ -6,7 +6,7 @@
 #SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=48G
-#SBATCH --time=4:00:00
+#SBATCH --time=8:00:00
 #SBATCH --array=0-5
 # Per-fold tuning and 5 seeds of one approach (src/eav_tune.py); task k does
 # folds 5k .. 5k+4 (subject group k). Resumable: submit again if a task times

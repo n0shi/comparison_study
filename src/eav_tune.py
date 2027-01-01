@@ -86,7 +86,7 @@ def main() -> None:
     ap.add_argument("--approach", required=True, choices=eg.APPROACHES)
     ap.add_argument("--folds", type=int, nargs="+", default=list(range(30)))
     ap.add_argument("--eeg", default="eeg", help="chosen on validation: DE, mastoid reference")
-    ap.add_argument("--audio", default="prosody")
+    ap.add_argument("--audio", default="prosody", help="prosody, wavlm<layer>, or auto (the best of runs/eav/C1_sel<layer>)")
     ap.add_argument("--only", default=None, choices=["eeg", "face", "pro"])
     ap.add_argument("--task", default="speak", choices=["speak", "listen"])
     ap.add_argument("--zero", default="calib", choices=["calib", "subject"])
@@ -103,6 +103,15 @@ def main() -> None:
 
     import torch
     device = "cuda" if torch.cuda.is_available() else "cpu"
+    if a.audio == "auto":      # the WavLM layer with the best mean validation score of C1's default settings
+        val = {}
+        for d in sorted(Path(a.out_root).glob("C1_sel*")):
+            files = sorted(d.glob("f??_s42.npz"))
+            require(len(files) == 30, f"{d.name}: folds", 30, len(files))
+            val[d.name[len("C1_sel"):]] = float(np.mean([np.load(f)["val_wF1"] for f in files]))
+        require(len(val) > 0, "layer selection runs exist")
+        a.audio = "wavlm" + max(val, key=val.get)
+        print("WavLM layers, validation:", {k: round(v, 4) for k, v in val.items()}, "->", a.audio, flush=True)
     meta, centred, edges, labels = prepare(a.approach, a.eeg, a.zero, a.features, a.splits, a.only, a.task, a.audio)
     dims = {t: v.shape[-1] for t, v in centred.items()}
     name = a.approach + "".join(f"_{v}" for v, default in ((a.only, None), (a.eeg, "eeg"), (a.audio, "prosody"),
