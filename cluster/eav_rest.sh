@@ -4,9 +4,11 @@
 # resubmits what did not finish (everything is resumable, up to 3 passes), then
 # computes C4 and the report. Run on the login node from the package root:
 #     nohup bash cluster/eav_rest.sh > logs/eav_rest.log 2>&1 &
+# EXCLUDE=gpu21 before the command keeps jobs off a broken node.
 set -uo pipefail
 RUN='export PATH=/mnt/home/rupyke723/miniconda3/envs/exist_vt/bin:$PATH OMP_NUM_THREADS=8; set -euo pipefail'
-ONE="sbatch --parsable --partition=gpu_short --gres=gpu:1 --cpus-per-task=8 --mem=48G --time=8:00:00 --output=logs/%x_%j.out --error=logs/%x_%j.err"
+SKIP=${EXCLUDE:+--exclude=$EXCLUDE}
+ONE="sbatch --parsable $SKIP --partition=gpu_short --gres=gpu:1 --cpus-per-task=8 --mem=48G --time=8:00:00 --output=logs/%x_%j.out --error=logs/%x_%j.err"
 
 queued() { squeue --me -h -o %j | grep -qx "$1"; }
 have() { ls $1 2>/dev/null | wc -l; }
@@ -14,7 +16,7 @@ submit() {   # wait while the queue is full
     local out
     until out=$("$@" 2>&1); do
         case "$out" in
-            *SubmitJobLimit*) sleep 300 ;;
+            *SubmitJobLimit*|*"active array"*) sleep 300 ;;
             *) echo "FAILED to submit: $out"; return 1 ;;
         esac
     done
@@ -26,7 +28,7 @@ tune() {     # output folder, approach, extra arguments of eav_tune.py
     if [ "$(have "runs/eav/$1*_tuned/f??_s??.npz")" -ge $want ] && [ "$1" = C1_wavlm ]; then return; fi
     if [ "$(have "runs/eav/$1_tuned/f??_s??.npz")" -ge $want ] || queued "eav_t_$1"; then return; fi
     echo "-- $1"
-    submit env APPROACH="$2" EXTRA="${3:-}" sbatch --parsable --job-name="eav_t_$1" cluster/eav_tune.slurm
+    submit env APPROACH="$2" EXTRA="${3:-}" sbatch --parsable $SKIP --job-name="eav_t_$1" cluster/eav_tune.slurm
 }
 
 for pass in 1 2 3; do
