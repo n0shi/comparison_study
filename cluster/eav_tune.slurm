@@ -14,6 +14,7 @@
 #     APPROACH=W2 sbatch cluster/eav_tune.slurm
 # Noise floor (after the tuned run):
 #     APPROACH=C1 EXTRA=--replica sbatch cluster/eav_tune.slurm
+# Variants: EXTRA="--only eeg --ablate", "--protocol p2", "--zero subject", ...
 export PATH="/mnt/home/rupyke723/miniconda3/envs/exist_vt/bin:$PATH"
 export OMP_NUM_THREADS=8
 set -euo pipefail

@@ -20,6 +20,13 @@ Nodes: 30 electrodes ("eeg", features: 5 s x 5 bands), 5 seconds of face
   W6   W2 without the edges between EEG and face / voice (two streams)
   C5   no graph; eav_train.py runs a BiGRU over the 5 seconds
   C5alone  C5 with the BiGRU reading every second on its own (control)
+  C1t, W2t  a node per second: "eegt" = 150 electrode-seconds instead of the
+       30 electrodes; W2t links neighbours and homologues within a second,
+       consecutive seconds, and the modalities of the same second
+  RG, RS, VG, VS  W2's edges; eav_train.py adds context over the segments of a
+       recording (R) or conversation (V), graph (G) or BiGRU (S)
+  B1, B1N, B3, B4  W2 plus neighbour or theme nodes (eav_train.py builds their edges)
+  DGCNN, RGNN  literature EEG models (eav_train.py), their own adjacency
 
 Edge attribute (one value): scalp distance / 2 between electrodes, |t - t'| / 4
 between seconds, 0 between modalities.
@@ -40,9 +47,14 @@ XY = np.array([(-.31, .95), (.31, .95), (-.81, .59), (-.39, .52), (0, .50), (.39
 HOMOLOGUES = [("Fp1", "Fp2"), ("F7", "F8"), ("F3", "F4"), ("FC5", "FC6"), ("FC1", "FC2"), ("T7", "T8"),
               ("C3", "C4"), ("CP5", "CP6"), ("CP1", "CP2"), ("P7", "P8"), ("P3", "P4"), ("O1", "O2"), ("PO9", "PO10")]
 REGIONS = [("Fp", "F"), ("FC",), ("C",), ("T",), ("CP",), ("P",), ("PO", "O")]   # by the letters of the name
-N_NODES = {"eeg": 30, "face": 5, "pro": 5, "h": len(REGIONS) + 3}                 # h: W5's hyperedges
+N_NODES = {"eeg": 30, "face": 5, "pro": 5, "h": len(REGIONS) + 3,                # h: W5's hyperedges
+           "eegt": 150}
 K_NEIGHBOURS = 4
-APPROACHES = ["C1", "W1", "W2", "C2", "C3", "W4", "W5", "W6", "C5", "C5alone"]
+CONTEXT = ["RG", "RS", "VG", "VS"]          # W2 plus context over several segments
+BETWEEN = ["B1", "B1N", "B3", "B4"]         # W2 plus nodes from training examples
+ANCHORS = ["DGCNN", "RGNN"]                 # EEG only
+APPROACHES = ["C1", "W1", "W2", "C2", "C3", "W4", "W5", "W6", "C5", "C5alone",
+              "C1t", "W2t"] + CONTEXT + BETWEEN + ANCHORS
 RELATIONS = [("eeg", "adj", "eeg"), ("eeg", "hom", "eeg"),
              ("face", "past", "face"), ("face", "fut", "face"), ("pro", "past", "pro"), ("pro", "fut", "pro"),
              ("face", "same", "pro"), ("pro", "same", "face"),
@@ -59,6 +71,9 @@ def _attr(rel: tuple, ei: np.ndarray) -> np.ndarray:
     src, name, dst = rel
     if src == "eeg" and dst == "eeg":
         a = np.linalg.norm(XY[ei[0]] - XY[ei[1]], axis=1) / 2
+    elif src == "eegt" and dst == "eegt":
+        a = (np.linalg.norm(XY[ei[0] % 30] - XY[ei[1] % 30], axis=1) / 2 if name in ("adj", "hom")
+             else np.abs(ei[0] // 30 - ei[1] // 30) / 4)
     elif src == dst:
         a = np.abs(ei[0] - ei[1]) / 4
     else:
@@ -79,11 +94,39 @@ def hyperedges() -> dict[tuple, np.ndarray]:
     return out
 
 
+def time_edges() -> dict[tuple, np.ndarray]:
+    """W2t: electrode-second node = second * 30 + channel."""
+    base = edges("W2")
+    t = np.arange(5)
+    past = (t[:, None] - t[None]) == -1          # the source is the second before
+    out = {}
+    for name in ("adj", "hom"):
+        ei = base[("eeg", name, "eeg")]
+        out[("eegt", name, "eegt")] = np.concatenate([ei + s * 30 for s in t], 1)
+    for name, m in (("past", past), ("fut", past.T)):
+        a, b = np.nonzero(m)
+        out[("eegt", name, "eegt")] = np.stack([(a[:, None] * 30 + np.arange(30)).ravel(),
+                                                (b[:, None] * 30 + np.arange(30)).ravel()]).astype(np.int64)
+        for typ in ("face", "pro"):
+            out[(typ, name, typ)] = _pairs(m)
+    for typ in ("face", "pro"):
+        other = "pro" if typ == "face" else "face"
+        out[(typ, "same", other)] = _pairs(np.eye(5, dtype=bool))
+        node, sec = np.arange(150), np.arange(150) // 30
+        out[("eegt", "cross", typ)] = np.stack([node, sec]).astype(np.int64)
+        out[(typ, "cross", "eegt")] = np.stack([sec, node]).astype(np.int64)
+    return out
+
+
 def edges(approach: str) -> dict[tuple, np.ndarray]:
     """{relation: (2, E)} of one segment; C2 returns W2's (the counts it draws)."""
     assert approach in APPROACHES, approach
-    if approach in ("C1", "C5", "C5alone"):
+    if approach in ("C1", "C5", "C5alone", "C1t", *ANCHORS):
         return {}
+    if approach in CONTEXT + BETWEEN:
+        return edges("W2")
+    if approach == "W2t":
+        return time_edges()
     if approach == "W4":
         return edges("W1")
     if approach == "W5":

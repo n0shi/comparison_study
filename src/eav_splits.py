@@ -82,11 +82,14 @@ def subject_groups(t: pd.DataFrame) -> pd.Series:
     return t.subject.map({s: i % 6 for i, s in enumerate(order)})
 
 
-def fold(splits: pd.DataFrame, i: int, j: int) -> dict[str, np.ndarray]:
-    """Boolean masks train / val / test of fold (i, j); calibration rows are in none."""
+def fold(splits: pd.DataFrame, i: int, j: int, protocol: str = "main") -> dict[str, np.ndarray]:
+    """Boolean masks train / val / test of fold (i, j); calibration rows are in none.
+    protocol "p2" (new subjects only, dialogues shared): test = subject group i, j unused."""
     s, d = splits.sgroup.to_numpy(), splits.dgroup.to_numpy()
     use = ~splits.calib.to_numpy()
     vi, vj = (i + 1) % 6, (j + 1) % 5
+    if protocol == "p2":
+        return {"test": use & (s == i), "val": use & (s == vi), "train": use & (s != i) & (s != vi)}
     return {"test": use & (s == i) & (d == j), "val": use & (s == vi) & (d == vj),
             "train": use & (s != i) & (s != vi) & (d != j) & (d != vj)}
 

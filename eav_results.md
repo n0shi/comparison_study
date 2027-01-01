@@ -250,6 +250,74 @@ the arrangement of the input alone does not differ from C1. The graph networks
 keep each electrode's five seconds in one node, so EEG, face and voice of the
 same moment never meet as such in them.
 
+## Rules for the remaining experiments (written 2027-01-01, before any of their runs)
+
+The test of the nine inside-segment approaches and of C5alone had been read.
+Same folds, the same 16 trials (an approach's own parameter is cycled as
+[...][t mod 4], as W4's k) and seeds 42-46 unless said otherwise. Differences
+are read with the same paired bootstrap over subjects; about thirty of them are
+read without a correction, so one or two can pass by chance.
+
+**A. A node per second** (exploratory: the idea came from the test). C1t (no
+edges) and W2t: 150 EEG nodes (electrode x second, 5 bands), 5 face and 5 voice
+seconds. W2t's edges: scalp neighbours and homologues within a second,
+consecutive seconds of one electrode, of the face and of the voice (past /
+future), face and voice of a second, and every electrode with the face and the
+voice of its own second. Read: W2t − C1t (edges), C1t − C1 (nodes), W2t − C5,
+W2t − W2.
+
+**B. Context beyond a segment**, over W2's segment vector (its three pooled
+vectors), trained together with W2.
+- RG: a graph over the 4 segments of a recording (GATv2, a past and a future
+  relation among all of them, as many layers as the trial). RS: a BiGRU over
+  them. Read per recording against W2's mean of the 4 probabilities, and
+  RG − RS.
+- VG, VS: the same over the 16 segments of a conversation (4 turns). The design
+  gives all turns one label, so these are reported apart, on the four emotions
+  only (the neutral line has no conversation, and groups of another kind would
+  name the class), against W2's mean over the conversation restricted to the
+  four emotions.
+
+**C. Between examples**, on W2. An example's vector = each modality's mean over
+the 5 s (after zero point and scaling), L2-normalised, concatenated. Pool = the
+fold's training segments; never the same subject and never the same dialogue
+group (a rule that does not depend on the label).
+- B1: k neighbour nodes (vector and label) joined to every node of the segment,
+  edge attribute 1 − cosine; k = [5, 10, 20, 3]. B1N: the labels zeroed.
+- B3: 50 candidates, a learned weighted cosine (4 weight vectors) keeps
+  [10, 5, 20, 3] of them; attributes 1 − cosine and the score.
+- B4: k-means of the pool into [16, 8, 32, 64] themes; one theme node (centre
+  and label distribution).
+- C4: no network, the similarity-weighted vote of the k neighbours' labels with
+  prior weight m; k {5, 10, 20, 50} and m {0, 1, 5} per fold on validation.
+- W2+C4: weighted mean of the two, C4's weight per fold on validation
+  (0.1 .. 0.9). A between-example approach counts if it beats W2 and W2+C4.
+
+**D. Controls.**
+- Position: 1-NN on the recording's index.
+- EEG alone: C1, W2 (the electrode graph), W4, C5, and two literature models:
+  DGCNN (Song et al. 2018: learned adjacency, Chebyshev order = layers + 1) and
+  RGNN (Zhong et al. 2020, its core: a symmetric learned adjacency started from
+  the electrode distances, 20 % of the links at 0.1 or more as in the paper,
+  with negative left-right links, `layers` simple graph
+  convolution hops, sum pooling, L1 1e-4; without its domain adversary, which
+  reads the test data, and its label-distribution learning).
+- Bands: at test, each band of the EEG-alone C1, W2 and C5 is set to the
+  subject's zero point (no retraining). C1 and W2 EEG alone with gamma 30-40 Hz
+  (the stored sixth band) instead of 30-45.
+- Listening: C1 and W2 EEG alone on the listening recordings.
+- With the words: C1 with WavLM instead of the voice numbers; the layer among
+  {12, 16, 20, 24} by C1's default settings on the validation cells (seed 42).
+
+**E. Second rows** (C1, W2, C5): the zero point from all of the subject's
+recordings (z-score); protocol 2, new subjects only (6 folds: test group i,
+validation group i+1); the official split (one model per subject; per class the
+first 14 speaking recordings train, the last 6 test; epochs on recordings 9-12,
+the last whole conversation inside the training part; default settings; the
+calibration recordings left out).
+
+## Results, continued
+
 ### Floor (2026-12-31, `src/eav_floor.py`)
 
 Logistic regression on 20-s means, speaking, 5 classes (chance 0.20),
