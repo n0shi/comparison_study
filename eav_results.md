@@ -370,3 +370,126 @@ recording on average (neutral 45, anger 59), mean log-probability -0.19.
   in training, so text drops to 0.54-0.79, still far above chance because the
   emotional wording carries over. Text stays out of the main comparison, as
   ruled above.
+
+### Test, the remaining experiments (2027-01-02, `src/eav_report.py`)
+
+All runs of rules A-E are complete. Unless said otherwise: main protocol,
+ensemble of seeds 42-46, accuracy, `*` = the 95 % interval over subjects
+excludes 0. Some jobs first failed at `import torch` on one cluster node
+(a stale directory listing there); they had written nothing and were run again.
+
+**A. A node per second** (exploratory).
+
+| approach | accuracy | macro-F1 | per recording |
+|---|---|---|---|
+| C1t no edges | 0.603 | 0.599 | 0.648 |
+| W2t graph over electrode-seconds | 0.606 | 0.602 | 0.645 |
+
+W2t − C1t +0.003 [−0.005, +0.011]; C1t − C1 −0.001 [−0.011, +0.008];
+W2t − W2 −0.001 [−0.009, +0.007]; W2t − C5 **−0.014 [−0.026, −0.001] \***.
+Letting EEG, face and voice of one second meet in the graph does not give what
+the BiGRU gives: the guess made after C5alone is not supported.
+
+**B. Context beyond a segment.**
+
+| per recording, 5 classes | accuracy | against W2 mean of 4 |
+|---|---|---|
+| W2, mean of its 4 segments | 0.650 | |
+| RG graph over the 4 segments | 0.674 | **+0.024 [+0.010, +0.040] \*** |
+| RS BiGRU over them | 0.676 | **+0.026 [+0.013, +0.040] \*** |
+
+RG − RS −0.002 [−0.013, +0.009].
+
+| four emotions only | accuracy | against W2 conversation mean |
+|---|---|---|
+| W2 one segment | 0.681 | |
+| W2 mean over the conversation | 0.749 | (+0.068 [+0.049, +0.086] over one segment) |
+| VG graph over 16 segments | 0.771 | +0.023 [−0.003, +0.048] |
+| VS BiGRU over 16 segments | 0.784 | **+0.035 [+0.008, +0.060] \*** |
+
+VG − VS −0.012 [−0.028, +0.004]. All turns of a conversation share the label
+and the grouping is given, so this level says what pooling a known episode is
+worth, not that a model follows a dialogue.
+
+**C. Between examples** (on W2).
+
+| approach | accuracy | macro-F1 | against W2 |
+|---|---|---|---|
+| B1 neighbours with labels | 0.605 | 0.600 | −0.002 [−0.008, +0.004] |
+| B1N neighbours, labels zeroed | 0.606 | 0.602 | −0.001 [−0.008, +0.005] |
+| B3 learned choice of neighbours | 0.605 | 0.601 | −0.002 [−0.008, +0.005] |
+| B4 theme nodes | 0.602 | 0.598 | −0.005 [−0.013, +0.003] |
+| C4 vote of neighbours (one run) | 0.511 | 0.483 | **−0.096 [−0.117, −0.076] \*** |
+| W2 + C4 | 0.608 | 0.602 | +0.001 [−0.004, +0.007] |
+
+B1 − B1N −0.001 [−0.008, +0.006]. None beats W2 or W2+C4: other subjects'
+examples add nothing, with or without their labels.
+
+**D. Controls.**
+
+EEG alone (chance 0.20):
+
+| approach | accuracy | macro-F1 | pair |
+|---|---|---|---|
+| C1 no edges | 0.441 | 0.433 | |
+| W2 electrode graph | 0.446 | 0.438 | W2 − C1 +0.005 [−0.004, +0.014] |
+| W4 learned edges | 0.439 | 0.431 | W4 − C1 −0.003 [−0.011, +0.006] |
+| C5 BiGRU | 0.465 | 0.460 | C5 − C1 **+0.024 [+0.009, +0.038] \*** |
+| DGCNN | 0.465 | 0.462 | DGCNN − W2 **+0.019 [+0.007, +0.032] \*** |
+| RGNN (core) | 0.418 | 0.412 | RGNN − W2 **−0.028 [−0.042, −0.013] \*** |
+
+DGCNN differs from W2 in more than the learned adjacency: it keeps the 30
+electrodes apart up to the classifier (C5 also does, per second), while C1 and
+W2 pool them by attention and RGNN sums them. Its gain is not yet credited to
+the edges (no DGCNN without edges was run).
+
+| band set to zero at test | C1 | W2 | C5 |
+|---|---|---|---|
+| delta 1-4 | −0.010 | −0.011 | −0.008 |
+| theta 4-8 | −0.018 | −0.012 | −0.017 |
+| alpha 8-13 | −0.021 | −0.022 | −0.008 |
+| beta 13-30 | −0.041 | −0.037 | −0.031 |
+| gamma 30-45 | **−0.125** | **−0.127** | **−0.113** |
+
+- Gamma 30-40 instead of 30-45: C1 0.444 (+0.003 [−0.003, +0.009]), W2 0.438
+  (−0.008 [−0.014, −0.002] \*).
+- Listening: C1 0.351, W2 0.354, that is −0.09 [−0.12, −0.07] from speaking,
+  and still above chance.
+- The EEG result rests mostly on gamma while the subject speaks. Muscle
+  activity of speaking and of the face is the likely source; these runs cannot
+  separate it from brain activity.
+- Position: 1-NN on the recording's index 0.814 (the emotions 0.9-1.0, neutral
+  0.0). The order of the design names the class; no model here gets the index.
+- With the words: C1 with WavLM layer 20 instead of the voice numbers 0.894
+  (macro-F1 0.896, per recording 0.926), **+0.290 [+0.266, +0.312] \*** over
+  C1. The linear floor of WavLM alone is 0.909 per recording.
+
+**E. Second rows.**
+
+| accuracy | C1 | W2 | C5 |
+|---|---|---|---|
+| main protocol | 0.604 | 0.607 | 0.619 |
+| zero point from all recordings (z-score) | 0.677 | 0.677 | 0.693 |
+| new subjects only | 0.641 | 0.645 | 0.657 |
+| official split (per subject, default settings) | 0.752 | 0.755 | 0.764 |
+
+| pair | z-score | new subjects only |
+|---|---|---|
+| W2 − C1 | +0.000 [−0.008, +0.008] | +0.004 [−0.006, +0.012] |
+| C5 − C1 | **+0.016 [+0.006, +0.026] \*** | **+0.016 [+0.003, +0.030] \*** |
+| C5 − W2 | **+0.016 [+0.007, +0.024] \*** | **+0.013 [+0.002, +0.024] \*** |
+
+The order is the same in every row. The z-score uses the subject's tested
+recordings (without their labels) and relies on the balance of the classes.
+The official split shares conversations between train and test (recordings
+13-16 of a class are one conversation); its numbers have no paired intervals.
+
+**Reading of the whole study.**
+- Graph edges add nothing inside a segment, per second, among electrodes in our
+  networks, or between examples. Over the segments of a recording a graph helps,
+  but no more than a BiGRU does; over a conversation it does not clearly beat
+  the plain mean, while the BiGRU does.
+- What helps: a BiGRU over the seconds (+0.015, 0.011 of it from linking the
+  seconds), the other segments of the same recording (+0.025), the zero point
+  from all recordings (+0.07), and the words (+0.29).
+- Women score higher than men with almost every approach (not tested).
